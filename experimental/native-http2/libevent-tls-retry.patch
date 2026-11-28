@@ -1,0 +1,33 @@
+--- a/bufferevent_openssl.c
++++ b/bufferevent_openssl.c
+@@ -666,12 +666,24 @@
+ 	else
+ 		atmost = bufferevent_get_write_max_(&bev_ssl->bev);
+ 
+-	n = evbuffer_peek(output, atmost, NULL, space, 8);
+-	if (n < 0)
+-		return OP_ERR | result;
+-
+-	if (n > 8)
+-		n = 8;
++	if (bev_ssl->last_write > 0) {
++		/* evbuffer_peek may return a whole, subsequently enlarged chain.
++		 * ACCEPT_MOVING_WRITE_BUFFER permits a new address, but SSL_write
++		 * still requires the same bytes and length after WANT_READ/WRITE. */
++		if (evbuffer_get_length(output) < (size_t)atmost)
++			return OP_ERR | result;
++		space[0].iov_base = evbuffer_pullup(output, atmost);
++		if (!space[0].iov_base)
++			return OP_ERR | result;
++		space[0].iov_len = atmost;
++		n = 1;
++	} else {
++		n = evbuffer_peek(output, atmost, NULL, space, 8);
++		if (n < 0)
++			return OP_ERR | result;
++		if (n > 8)
++			n = 8;
++	}
+ 	for (i=0; i < n; ++i) {
+ 		if (bev_ssl->bev.write_suspended)
+ 			break;

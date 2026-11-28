@@ -1,0 +1,11 @@
+--- a/buffer.c
++++ b/buffer.c
+@@ -2212,7 +2212,7 @@
+ #define NUM_READ_IOVEC 4
+ 
+ #ifdef __linux__
+-#define EVBUFFER_MAX_READ	16384
++#define EVBUFFER_MAX_READ	65536
+ #else
+ #define EVBUFFER_MAX_READ	4096
+ #endif

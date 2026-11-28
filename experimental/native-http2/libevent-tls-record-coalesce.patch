@@ -1,0 +1,22 @@
+--- a/bufferevent_openssl.c
++++ b/bufferevent_openssl.c
+@@ -678,11 +678,14 @@
+ 		space[0].iov_len = atmost;
+ 		n = 1;
+ 	} else {
+-		n = evbuffer_peek(output, atmost, NULL, space, 8);
+-		if (n < 0)
+-			return OP_ERR | result;
+-		if (n > 8)
+-			n = 8;
++		size_t amount = evbuffer_get_length(output);
++		if (amount > (size_t)atmost) amount = (size_t)atmost;
++		if (amount > 16384) amount = 16384;
++		if (!amount) return 0;
++		space[0].iov_base = evbuffer_pullup(output, amount);
++		if (!space[0].iov_base) return OP_ERR | result;
++		space[0].iov_len = amount;
++		n = 1;
+ 	}
+ 	for (i=0; i < n; ++i) {
+ 		if (bev_ssl->bev.write_suspended)

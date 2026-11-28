@@ -1,0 +1,63 @@
+--- a/ssl/ssl_version_test.cc
++++ b/ssl/ssl_version_test.cc
+@@ -2643,4 +2643,60 @@
+   EXPECT_FALSE(buffer.EnsureCap(5, SIZE_MAX));
+ }
+ 
++
++// Exercise a multi-record application write through bounded BIO transports.
++TEST_P(SSLVersionTest, BulkWriteBackpressureRetry) {
++  if (is_dtls()) return;
++  ASSERT_TRUE(Connect());
++  std::vector<uint8_t> data(65536);
++  for (size_t i=0;i<data.size();++i) data[i]=static_cast<uint8_t>(i);
++  unsigned complete=0;
++  for (;;) {
++    int ret=SSL_write(client_.get(),data.data(),data.size());
++    if (ret<=0) {
++      ASSERT_EQ(SSL_get_error(client_.get(),ret),SSL_ERROR_WANT_WRITE);
++      break;
++    }
++    ASSERT_EQ(ret,static_cast<int>(data.size()));
++    ASSERT_LT(++complete,1024u);
++  }
++  // An identical-length retry must remain pending without duplicating records.
++  int ret=SSL_write(client_.get(),data.data(),data.size());
++  ASSERT_LE(ret,0);
++  ASSERT_EQ(SSL_get_error(client_.get(),ret),SSL_ERROR_WANT_WRITE);
++  // A shorter retry must be rejected without invalidating the original write.
++  ret=SSL_write(client_.get(),data.data(),1);
++  ASSERT_LE(ret,0);
++  ASSERT_EQ(SSL_get_error(client_.get(),ret),SSL_ERROR_SSL);
++  ERR_clear_error();
++  std::vector<uint8_t> moved=data;
++  SSL_set_mode(client_.get(),SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
++  uint8_t output[16384];
++  const size_t expected=(size_t{complete}+1)*data.size();
++  size_t received=0;
++  bool write_done=false;
++  unsigned rounds=0;
++  while (received<expected || !write_done) {
++    ASSERT_LT(++rounds,1000000u);
++    int n=SSL_read(server_.get(),output,sizeof(output));
++    if (n>0) {
++      for (int i=0;i<n;++i) ASSERT_EQ(output[i],static_cast<uint8_t>(received+i));
++      received+=static_cast<size_t>(n);
++      ASSERT_LE(received,expected);
++    } else {
++      ASSERT_EQ(SSL_get_error(server_.get(),n),SSL_ERROR_WANT_READ);
++    }
++    if (!write_done) {
++      int written=SSL_write(client_.get(),moved.data(),moved.size());
++      if (written>0) {
++        ASSERT_EQ(written,static_cast<int>(moved.size()));
++        write_done=true;
++      } else {
++        ASSERT_EQ(SSL_get_error(client_.get(),written),SSL_ERROR_WANT_WRITE);
++      }
++    }
++  }
++  ASSERT_EQ(received,expected);
++}
++
+ BSSL_NAMESPACE_END

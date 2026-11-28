@@ -1,0 +1,7 @@
+--- a/src/cmd/link/internal/ld/lib.go
++++ b/src/cmd/link/internal/ld/lib.go
+@@ -953,0 +954,4 @@
++	if ctxt.Arch.Family == sys.AMD64 && ctxt.HeadType == objabi.Hlinux &&
++		ctxt.LinkMode == LinkInternal && ctxt.BuildMode == BuildModeExe && *FlagW {
++		ctxt.Textp = bedolagaOrderText(ctxt.loader, ctxt.Textp)
++	}

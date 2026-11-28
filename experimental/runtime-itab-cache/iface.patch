@@ -1,0 +1,12 @@
+--- a/src/runtime/iface.go
++++ b/src/runtime/iface.go
+@@ -173 +173,8 @@
+-	h := itabHashFunc(m.Inter, m.Type) & mask
++	// Static itabs already carry the concrete type hash. Avoid touching
++	// otherwise cold type metadata while populating or growing the table.
++	// Dynamically created itabs have Hash zero; retain their original lookup.
++	typeHash := m.Hash
++	if typeHash == 0 {
++		typeHash = m.Type.Hash
++	}
++	h := uintptr(m.Inter.Type.Hash^typeHash) & mask

@@ -1,0 +1,9 @@
+--- a/src/encoding/gob/type.go
++++ b/src/encoding/gob/type.go
+@@ -143,0 +144,6 @@
++		// Unnamed non-struct types and predeclared types cannot acquire
++		// pointer receiver methods. Unnamed structs may promote methods
++		// from embedded fields, so they must retain the pointer check.
++		if typ.PkgPath() == "" && typ.Kind() != reflect.Struct {
++			return false, 0
++		}

@@ -1,0 +1,24 @@
+{
+  "platform": "linux/amd64",
+  "revision": "R1811",
+  "assets": {
+    "caddy-se-worker": {
+      "historical_sha256": "ecfc33a899351d9cc4c1b219af9c8eff7e55ce0eaad0ec8b1a3dc11977b646f8",
+      "sha256": "b65fd7675e860f629876a78a891c15e65ade9aece3986b5b8d24f883cde1007d",
+      "size": 14026480,
+      "build_path_prefixes_redacted": 1830
+    },
+    "https-load": {
+      "historical_sha256": "b3c4975a83331b327d8562797c1a0774b9860a2d964db5924208e81a32e5b394",
+      "sha256": "c8c17ff538941d78f7a5b465c08ac7bdc841cbd6594c64f6b824f4dd4aa78a77",
+      "size": 28846104,
+      "build_path_prefixes_redacted": 1873
+    },
+    "origin-transport": {
+      "historical_sha256": "33e968cfb81f2d1c9e5d6561df66593df68bc51b84668a151b724ab44838d38a",
+      "sha256": "33e968cfb81f2d1c9e5d6561df66593df68bc51b84668a151b724ab44838d38a",
+      "size": 10624183,
+      "build_path_prefixes_redacted": 0
+    }
+  }
+}

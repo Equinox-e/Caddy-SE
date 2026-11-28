@@ -1,0 +1,265 @@
+{
+  "research_only": true,
+  "default_build_enabled": false,
+  "source_qualification": {
+    "complete": true,
+    "performance_qualified": false,
+    "default_build_enabled": false,
+    "archive_sha256": "52bfa50fd16497296f335d60d1eb4eaee111adb011559ffd2567b8778e958783",
+    "caddy_sha256": "e1ca21a38a361c56cf79bc0f03929deeaf132082dc941c5dc2b4275c8fe91ad1",
+    "baseline_caddy_sha256": "9c06d9f33df252278d5816d0f02ccf138573b4f89c11c0c117b7858399580184",
+    "initialized_lexer_count": 292,
+    "cold_direct_registry_field_length": 21,
+    "style_count": 74,
+    "registry_configs_order_names_aliases_lookup_analyzers_tokens_styles_identical_after_activation": true,
+    "all_upstream_module_tests_passed_after_explicit_testmain_activation": true,
+    "all_292_regexes_and_original_golden_tests_executed": true,
+    "root_lexers_styles_race_passed": true,
+    "caddy_template_race_passed": true,
+    "vpn_runtime_tests_passed": true,
+    "module_inventory_identical": true,
+    "xml_assets_license_and_original_upstream_tests_unchanged": true,
+    "per_request_subprocess": false,
+    "direct_registry_field_requires_explicit_activation": true,
+    "full_core_race_lint_multiplatform_and_production_qualification": false,
+    "two_disk_guard_terminations_preserved_source_unchanged": true,
+    "guard_threshold_unchanged": true,
+    "changed_chroma_files": [
+      "activation_registry_test.go",
+      "lazy_style_test.go",
+      "lexers/activation_testmain_test.go",
+      "lexers/dns.go",
+      "lexers/lexers.go",
+      "lexers/mysql.go",
+      "lexers/zed.go",
+      "registry.go",
+      "style.go",
+      "styles/api.go",
+      "styles/lazy_differential_test.go",
+      "styles/lazy_index.go"
+    ],
+    "changed_caddy_files": [
+      "caddy-core/go.mod",
+      "caddy-core/modules/caddyhttp/fileserver/staticfiles.go",
+      "caddy-core/modules/caddyhttp/templates/markdown_activation.go",
+      "caddy-core/modules/caddyhttp/templates/templates.go",
+      "caddy-core/modules/caddyhttp/templates/tplcontext.go",
+      "cmd/bedolaga-caddy/go.mod"
+    ],
+    "source_reference_files": 829,
+    "qualified_caddy_files": 830,
+    "qualified_chroma_files": 1115,
+    "go_build_info_version": "go1.25.1",
+    "go_build_info_sha256": "53f53959bb181da7fef70ecc533b8e32235ba0a1d56f6c3b18698a600d3beb89",
+    "cgo_disabled_goamd64_v1_trimpath_default_tags_verified": true
+  },
+  "package_reproduction": {
+    "complete": true,
+    "qualified_caddy_files": 830,
+    "qualified_chroma_files": 1115,
+    "all_code_assets_tests_and_license_bytes_reproduced": true,
+    "only_two_local_dependency_paths_normalized": true,
+    "original_chroma_input_all_hashes_verified": true,
+    "prepare_script_sha256": "334f4e5d491b0580646278bd92914b2f132245cc014dd1a450d76919c83bca83",
+    "first_packaging_attempt_wrong_license_filename_corrected_to_original_COPYING": true,
+    "runtime_and_qualification_source_unchanged": true,
+    "default_build_enabled": false
+  },
+  "dedicated_windows": 8,
+  "seconds": 15,
+  "repeats": 2,
+  "comparator": "same Go1.25 reference; not production/nginx/current Go1.27 image",
+  "http_admin_idle_during_windows": true,
+  "file_server_verified": true,
+  "templates_enabled_only_by_reload_after_window": true,
+  "active_template_resources_not_qualified": true,
+  "per_request_subprocess": false,
+  "post_window_same_pids_and_markdown_verified": true,
+  "paired_comparisons": [
+    {
+      "profile": "balanced",
+      "repeat": 0,
+      "cpu_percent": -0.7270606531881829,
+      "rss_percent": -1.0832705350414362,
+      "baseline_caddy_rss_mb": 49.000448,
+      "activated_caddy_rss_mb": 45.883392,
+      "baseline_rss_mb": 130.449408,
+      "activated_rss_mb": 129.036288,
+      "baseline_p99": {
+        "lower_ms": 0.605,
+        "upper_ms": 0.611,
+        "reported_upper_ms": 0.61,
+        "rank": 39560
+      },
+      "activated_p99": {
+        "lower_ms": 0.595,
+        "upper_ms": 0.601,
+        "reported_upper_ms": 0.6,
+        "rank": 39561
+      },
+      "vpn_p99_strictly_better": true,
+      "baseline_reload_wall_ns_diagnostic_only": 1900483,
+      "activated_reload_wall_ns_diagnostic_only": 14342739,
+      "baseline_markdown_first_ns_diagnostic_only": 4800530,
+      "activated_markdown_first_ns_diagnostic_only": 1955721
+    },
+    {
+      "profile": "balanced",
+      "repeat": 1,
+      "cpu_percent": 0.21197884383270527,
+      "rss_percent": -3.2743473113589605,
+      "baseline_caddy_rss_mb": 50.188288,
+      "activated_caddy_rss_mb": 46.596096,
+      "baseline_rss_mb": 131.473408,
+      "activated_rss_mb": 127.168512,
+      "baseline_p99": {
+        "lower_ms": 0.63,
+        "upper_ms": 0.636,
+        "reported_upper_ms": 0.635,
+        "rank": 39561
+      },
+      "activated_p99": {
+        "lower_ms": 0.62,
+        "upper_ms": 0.626,
+        "reported_upper_ms": 0.625,
+        "rank": 39559
+      },
+      "vpn_p99_strictly_better": true,
+      "baseline_reload_wall_ns_diagnostic_only": 1971277,
+      "activated_reload_wall_ns_diagnostic_only": 14595104,
+      "baseline_markdown_first_ns_diagnostic_only": 4179965,
+      "activated_markdown_first_ns_diagnostic_only": 1952969
+    },
+    {
+      "profile": "xhttp-heavy",
+      "repeat": 0,
+      "cpu_percent": 3.5087848756982565,
+      "rss_percent": -0.1260413784622938,
+      "baseline_caddy_rss_mb": 49.004544,
+      "activated_caddy_rss_mb": 45.072384,
+      "baseline_rss_mb": 133.238784,
+      "activated_rss_mb": 133.070848,
+      "baseline_p99": {
+        "lower_ms": 0.695,
+        "upper_ms": 0.701,
+        "reported_upper_ms": 0.7,
+        "rank": 39559
+      },
+      "activated_p99": {
+        "lower_ms": 0.765,
+        "upper_ms": 0.771,
+        "reported_upper_ms": 0.77,
+        "rank": 39559
+      },
+      "vpn_p99_strictly_better": false,
+      "baseline_reload_wall_ns_diagnostic_only": 6650573,
+      "activated_reload_wall_ns_diagnostic_only": 14706514,
+      "baseline_markdown_first_ns_diagnostic_only": 2473250,
+      "activated_markdown_first_ns_diagnostic_only": 2295186
+    },
+    {
+      "profile": "xhttp-heavy",
+      "repeat": 1,
+      "cpu_percent": -0.537793717011148,
+      "rss_percent": -4.482197167521718,
+      "baseline_caddy_rss_mb": 48.840704,
+      "activated_caddy_rss_mb": 40.972288,
+      "baseline_rss_mb": 133.328896,
+      "activated_rss_mb": 127.352832,
+      "baseline_p99": {
+        "lower_ms": 0.69,
+        "upper_ms": 0.696,
+        "reported_upper_ms": 0.695,
+        "rank": 39559
+      },
+      "activated_p99": {
+        "lower_ms": 0.86,
+        "upper_ms": 0.866,
+        "reported_upper_ms": 0.865,
+        "rank": 39561
+      },
+      "vpn_p99_strictly_better": false,
+      "baseline_reload_wall_ns_diagnostic_only": 2925437,
+      "activated_reload_wall_ns_diagnostic_only": 14716068,
+      "baseline_markdown_first_ns_diagnostic_only": 2650680,
+      "activated_markdown_first_ns_diagnostic_only": 2518263
+    }
+  ],
+  "post_activation_diagnostic_snapshots": [
+    {
+      "variant": "candidate-source",
+      "profile": "balanced",
+      "repeat": 0,
+      "post_activation_caddy_rss_bytes": 51085312,
+      "post_activation_caddy_anonymous_bytes": 13979648,
+      "post_activation_whole_rss_bytes": 132632576,
+      "reload_wall_ns_diagnostic_only": 1900483
+    },
+    {
+      "variant": "candidate-activated-renderer",
+      "profile": "balanced",
+      "repeat": 0,
+      "post_activation_caddy_rss_bytes": 50417664,
+      "post_activation_caddy_anonymous_bytes": 12972032,
+      "post_activation_whole_rss_bytes": 133722112,
+      "reload_wall_ns_diagnostic_only": 14342739
+    },
+    {
+      "variant": "candidate-source",
+      "profile": "xhttp-heavy",
+      "repeat": 0,
+      "post_activation_caddy_rss_bytes": 50585600,
+      "post_activation_caddy_anonymous_bytes": 12505088,
+      "post_activation_whole_rss_bytes": 134856704,
+      "reload_wall_ns_diagnostic_only": 6650573
+    },
+    {
+      "variant": "candidate-activated-renderer",
+      "profile": "xhttp-heavy",
+      "repeat": 0,
+      "post_activation_caddy_rss_bytes": 50003968,
+      "post_activation_caddy_anonymous_bytes": 12963840,
+      "post_activation_whole_rss_bytes": 138002432,
+      "reload_wall_ns_diagnostic_only": 14706514
+    },
+    {
+      "variant": "candidate-activated-renderer",
+      "profile": "balanced",
+      "repeat": 1,
+      "post_activation_caddy_rss_bytes": 51548160,
+      "post_activation_caddy_anonymous_bytes": 13852672,
+      "post_activation_whole_rss_bytes": 132222976,
+      "reload_wall_ns_diagnostic_only": 14595104
+    },
+    {
+      "variant": "candidate-source",
+      "profile": "balanced",
+      "repeat": 1,
+      "post_activation_caddy_rss_bytes": 52465664,
+      "post_activation_caddy_anonymous_bytes": 14184448,
+      "post_activation_whole_rss_bytes": 133906432,
+      "reload_wall_ns_diagnostic_only": 1971277
+    },
+    {
+      "variant": "candidate-activated-renderer",
+      "profile": "xhttp-heavy",
+      "repeat": 1,
+      "post_activation_caddy_rss_bytes": 48189440,
+      "post_activation_caddy_anonymous_bytes": 12988416,
+      "post_activation_whole_rss_bytes": 134569984,
+      "reload_wall_ns_diagnostic_only": 14716068
+    },
+    {
+      "variant": "candidate-source",
+      "profile": "xhttp-heavy",
+      "repeat": 1,
+      "post_activation_caddy_rss_bytes": 50655232,
+      "post_activation_caddy_anonymous_bytes": 12898304,
+      "post_activation_whole_rss_bytes": 135344128,
+      "reload_wall_ns_diagnostic_only": 2925437
+    }
+  ],
+  "pilot_archive_sha256": "1113a3838b871dd99a241bd3dd65b991c6beae77f69d81517d94142936d367ec",
+  "decision": "retain ordinary-profile RAM finding for current-toolchain/full-profile evaluation; no default promotion",
+  "proves_whole_goal": false
+}

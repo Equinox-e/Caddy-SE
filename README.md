@@ -1,0 +1,45 @@
+# Caddy SE
+
+Caddy SE is an experimental Caddy build with a native Linux HTTP/1.1 TLS reverse proxy. R1811 shortens the ordinary HTTP response path and lets a pinned worker use its sibling CPU temporarily when scheduler wait rises. The repository includes the Caddy and Layer 4 sources, the benchmarked native worker source, the TLS patches and the tools used to send and verify the HTTP load.
+
+[Linux release](https://github.com/Equinox-e/Caddy-SE/releases/tag/r1811) · [Run the benchmark](#run-on-your-server) · [HTTP methods and results](docs/HTTP.md) · [VPN comparison](docs/VPN.md) · [Build from source](docs/BUILD.md)
+
+## Caddy SE vs nginx
+
+R1811 used **26.8–42.2% less CPU** and **25.9–46.3% less peak cgroup memory** across six paired HTTP comparisons. Its p99 was lower in every pair. Delivered traffic differed by at most **0.011%**. An independent repeat at 100 requests/s passed in both execution orders.
+
+![CPU and peak cgroup memory as a percentage of nginx for both orders at all three rates and the two short-response repeats](docs/charts/resources.png)
+
+| Offered load | Response | Delivered MiB/s, SE / nginx | CPU reduction | Peak memory reduction | p99 ms, SE / nginx |
+|---:|---:|---:|---:|---:|---|
+| 100 r/s | 1 KiB | 0.09770 / 0.09770 | 26.8–29.7% | 28.3–28.9% | 0.492 / 3.965 · 0.610 / 0.792 |
+| 700 r/s | 512 KiB | 349.98 / 349.94–349.96 | 34.9–42.2% | 32.4–46.3% | 4.129 / 5.599 · 4.149 / 104.792 |
+| 6,000 r/s | 1 KiB | 5.8593 / 5.8593 | 29.6–30.3% | 25.9–27.2% | 0.333 / 0.422 · 0.359 / 0.909 |
+
+The lab used nginx 1.31.8, 64 persistent TLS 1.3 connections and 20-second offered-load windows. Both proxies had two CPUs and 256 MiB. Caddy SE used a Unix origin socket and nginx used TCP loopback. CPU and memory covered the server cgroup, which also carried three synthetic control streams through stock Xray. The first nginx window at 100 r/s and the second at 700 r/s had elevated p99. The independent 100 r/s repeat measured 0.497 and 0.479 ms for Caddy SE, compared with 0.691 and 0.958 ms for nginx. [Full table and latency graph](docs/HTTP.md)
+
+## Run on your server
+
+The portable HTTP test needs a Linux x86-64 host with glibc 2.38 or later, Docker with BuildKit, Python 3.12 or later, OpenSSL, `nsenter`, `taskset`, and cgroup v2 with resettable `memory.peak`. Ubuntu 24.04 has the required userspace. Use eight available logical CPUs for the normal run or two for the smoke test.
+
+```sh
+git clone https://github.com/Equinox-e/Caddy-SE.git
+cd Caddy-SE
+base=https://github.com/Equinox-e/Caddy-SE/releases/download/r1811
+curl -fsSLO "$base/caddy-se-r1811-linux-amd64.tar.gz"
+curl -fsSLO "$base/SHA256SUMS"
+sha256sum --ignore-missing -c SHA256SUMS
+tar -xzf caddy-se-r1811-linux-amd64.tar.gz
+sudo python3 benchmark/run.py --artifacts caddy-se-r1811-linux-amd64 --smoke --output smoke.json
+sudo python3 benchmark/run.py --artifacts caddy-se-r1811-linux-amd64 --output local-results.json
+```
+
+The runner creates disposable containers with no external network interface, generates a local certificate and verifies every response. It records CPU time, cgroup peak memory, actual throughput and p99, including generator queue time. The HTTP-only runner uses a small launcher and loopback. Expect its absolute memory and latency to differ from the historical HTTP-plus-VPN measurements. [CPU placement, chart generation and methodology](docs/HTTP.md)
+
+## Releases and source
+
+The release includes the Linux worker, the load client and origin, and a loadable benchmark container. The downloadable worker and client differ from the measured ELFs only in equal-length redaction of local build paths. Both sets of SHA-256 hashes are recorded. The main Caddy image and the measured native worker use separate build entry points. [Build instructions](docs/BUILD.md) · [Artifact provenance](results/release-provenance.json)
+
+This is a research release. The results apply to the documented workloads and configuration. The [VPN handoff comparison](docs/VPN.md) uses a separate earlier run with stock Xray.
+
+[Apache-2.0](LICENSE) · [Third-party notices](THIRD_PARTY.md)

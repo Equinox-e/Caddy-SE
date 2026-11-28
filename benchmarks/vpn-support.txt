@@ -1,0 +1,188 @@
+"""Isolated Xray client -> Caddy -> Xray server -> local echo benchmark."""
+import json,subprocess as sp,time,pathlib,random,os,re,ssl,hashlib,signal,threading
+def interrupted(*args):raise KeyboardInterrupt
+signal.signal(signal.SIGTERM,interrupted)
+signal.signal(signal.SIGINT,interrupted)
+root=pathlib.Path('/opt/bedolaga-bench')
+production_identity=os.environ.get('BENCH_PROD_IDENTITY')=='1'
+memory_from_start=os.environ.get('BENCH_MEMORY_FROM_START')=='1'
+if memory_from_start:assert os.environ.get('BENCH_TOTAL_CPU','1')=='1'
+memory_smaps=os.environ.get('BENCH_MEMORY_SMAPS')=='1'
+uring_cohort=os.environ.get('BENCH_URING')=='1'
+kernel_loader=os.environ.get('BENCH_KERNEL_LOADER')=='1'
+if kernel_loader:assert os.environ.get('BENCH_KERNEL')=='1' and production_identity
+if memory_smaps:assert memory_from_start
+direct_diagnostic=os.environ.get('BENCH_DIRECT_DIAGNOSTIC')=='1'
+if direct_diagnostic:assert 'diagnostic' in os.environ.get('BENCH_OUTPUT','')
+profile_seconds=int(os.environ.get('BENCH_PROFILE','0'))
+pipe_diag=os.environ.get('BENCH_PIPE_DIAG')=='1'
+initial_latency_diag=os.environ.get('BENCH_INITIAL_LATENCY')=='1'
+if initial_latency_diag:assert 'diagnostic' in os.environ.get('BENCH_OUTPUT',''), 'Initial latency instrumentation requires a separate diagnostic cohort'
+if pipe_diag:assert 'pipe' in os.environ.get('BENCH_OUTPUT',''), 'Pipe diagnostics require a separate cohort'
+if profile_seconds:
+ assert 'profile' in os.environ.get('BENCH_OUTPUT',''), 'Profiling must use a separate diagnostic output cohort'
+ assert int(os.environ.get('BENCH_SECONDS','20'))>=profile_seconds+10
+def run(args,**kw):return sp.run(args,check=True,text=True,capture_output=True,**kw).stdout.strip()
+def write(name,obj):p=root/'configs'/name;p.write_text(json.dumps(obj));return str(p)
+def ticks(pid):
+ try:
+  fields=pathlib.Path(f'/proc/{pid}/stat').read_text().split(') ',1)[1].split();return (int(fields[11])+int(fields[12]))/os.sysconf('SC_CLK_TCK')
+ except FileNotFoundError:return 0
+def hostcpu():
+ t=[int(x) for x in pathlib.Path('/proc/stat').read_text().splitlines()[0].split()[1:]]
+ return {'busy':sum(t[:3])+sum(t[5:7]),'steal':t[7],'total':sum(t[:8])}
+def process_memory(pid):
+ fields={}
+ for line in pathlib.Path(f'/proc/{pid}/status').read_text().splitlines():
+  if line.startswith(('VmRSS:','VmHWM:')):
+   name,value,*_=line.split();fields[name.rstrip(':')]=int(value)*1024
+ if memory_smaps:
+  for line in pathlib.Path(f'/proc/{pid}/smaps_rollup').read_text().splitlines():
+   if line.startswith(('Rss:','Pss:')):
+    name,value,*_=line.split();fields['Smaps'+name.rstrip(':')]=int(value)*1024
+ return fields
+class MemoryObserver:
+ # Descriptive sampled simultaneous RSS, not a claim to capture every spike.
+ # This includes connection ramp/warmup and the measurement window.
+ def __init__(self,caddy_pid,server_pid):
+  self.pids=(caddy_pid,server_pid);self.samples=[];self.errors=[];self.done=threading.Event()
+  self.interval=1.0 if memory_smaps else .2
+  self.field='SmapsRss' if memory_smaps else 'VmRSS'
+  self.thread=threading.Thread(target=self.observe,daemon=True)
+ def observe(self):
+  while not self.done.is_set():
+   try:self.samples.append(tuple(process_memory(p)[self.field] for p in self.pids))
+   except (OSError,KeyError) as e:self.errors.append(type(e).__name__)
+   self.done.wait(self.interval)
+ def start(self):self.thread.start()
+ def stop(self):self.done.set();self.thread.join()
+ def report(self):
+  assert self.samples and not self.errors, 'Memory sampling failed'
+  return dict(memory_sampling_interval_seconds=self.interval,memory_sampling_scope='ramp+warmup+window',
+              memory_sampling_source='smaps_rollup:Rss' if memory_smaps else 'status:VmRSS',
+              memory_samples=len(self.samples),sampled_combined_rss_peak_bytes=max(sum(s) for s in self.samples),
+              sampled_caddy_rss_peak_bytes=max(s[0] for s in self.samples),
+              sampled_xray_rss_peak_bytes=max(s[1] for s in self.samples),
+              final_caddy_memory=process_memory(self.pids[0]),final_xray_memory=process_memory(self.pids[1]))
+def role_args(name,args):
+ # Isolate the server's unprivileged per-UID pipe budget from the load generator.
+ # UID 10004 is a lab role, equivalent to production Xray's pipe capability
+ # policy, not a claim that its numeric UID or other capabilities are identical.
+ if production_identity and name=='vpn-server.log':return ['setpriv','--reuid=10004','--regid=10004','--clear-groups',*args]
+ return args
+def spawn(name,args):
+ args=role_args(name,args)
+ if memory_from_start and name=='vpn-server.log':
+  # Stop a minimal shell before exec, move it into the final cgroup, then exec
+  # Xray there. Unlike migrating a running Go process, new allocations are
+  # charged to the shared group from Xray startup onward.
+  args=['sh','-c','kill -STOP $$; exec "$@"','bench-server',*args]
+ return sp.Popen(args,stdout=open(root/'results'/name,'w'),stderr=sp.STDOUT)
+cert=root/'configs/cert.pem';key=root/'configs/key.pem'
+if not cert.exists():run(['openssl','req','-x509','-newkey','ec','-pkeyopt','ec_paramgen_curve:P-256','-nodes','-keyout',str(key),'-out',str(cert),'-subj','/CN=trojan.bench.local','-addext','subjectAltName=DNS:trojan.bench.local,DNS:vision.bench.local','-days','2'])
+certpin=hashlib.sha256(ssl.PEM_cert_to_DER_cert(cert.read_text())).hexdigest()
+key_owner=key.stat().st_uid,key.stat().st_gid
+if production_identity:os.chown(key,10004,10004) # Only the generated lab TLS key.
+serverecho=spawn('echo.log',[str(root/'bin/bench'),'-mode','echo','-addr','127.0.0.1:19880'])
+tlsecho=spawn('tls-echo.log',[str(root/'bin/bench'),'-mode','tls-echo','-addr','127.0.0.1:19881'])
+realitytarget=spawn('reality-target.log',[str(root/'bin/bench'),'-mode','tls-echo','-addr','127.0.0.1:19882'])
+keys=run([str(root/'bin/xray-prod'),'x25519'])
+private=re.search(r'PrivateKey:\s*(\S+)',keys)[1];public=re.search(r'Password \(PublicKey\):\s*(\S+)',keys)[1]
+
+  bypass=direct_diagnostic and caddy=='direct-xray'
+  if caddy=='direct-xray':assert direct_diagnostic
+  if bypass:pp=False
+  vpn_port=19443 if bypass else 18443
+  sniname='xhttp' if protocol=='xhttp' else 'trojan' if protocol=='trojan' else 'vision'
+  tls={'serverName':sniname+'.bench.local','certificates':[{'certificateFile':str(cert),'keyFile':str(key)}]}
+  transport={'network':'tcp','security':'tls','tlsSettings':tls,'sockopt':{'acceptProxyProtocol':pp}}
+  if protocol=='trojan':settings={'clients':[{'password':'isolated-benchmark-only','email':'bench@local'}]};actual='trojan'
+  else:settings={'clients':[{'id':'48b62662-1c50-437e-9cee-941082d720ca','flow':'xtls-rprx-vision','email':'bench@local'}],'decryption':'none'};actual='vless'
+  if protocol in ['reality','xhttp']:
+   transport={'network':'tcp','security':'reality','realitySettings':{'dest':'127.0.0.1:19882','serverNames':[sniname+'.bench.local'],'privateKey':private,'shortIds':['0123456789abcdef']},'sockopt':{'acceptProxyProtocol':pp}}
+  if protocol=='xhttp':
+   transport['network']='xhttp';transport['xhttpSettings']={'path':'/bench','mode':'auto'};settings['clients'][0].pop('flow')
+  server={'log':{'loglevel':os.environ.get('BENCH_LOGLEVEL','error')},'stats':{},'policy':{'levels':{'0':{'statsUserUplink':True,'statsUserDownlink':True,'statsUserOnline':True}}},'inbounds':[{'listen':'127.0.0.1','port':19443,'protocol':actual,'settings':settings,'streamSettings':transport}],'outbounds':[{'protocol':'freedom','tag':'direct'}]}
+  server['outbounds'][0]['settings']={'finalRules':[{'action':'allow','network':'tcp','ip':['127.0.0.1/32'],'port':'19880-19881'}]}
+  ipcheck=os.environ.get('BENCH_IP_CHECK')=='1'
+  if ipcheck:
+   server['api']={'tag':'api','services':['StatsService']}
+   server['inbounds'].append({'listen':'127.0.0.1','port':11085,'protocol':'dokodemo-door','tag':'api','settings':{'address':'127.0.0.1'}})
+   server['routing']={'rules':[{'type':'field','inboundTag':['api'],'outboundTag':'api'}]}
+  serverfile=write('vpn-server.json',server)
+  clienttls={'serverName':sniname+'.bench.local','pinnedPeerCertSha256':certpin}
+  if actual=='trojan':outsettings={'servers':[{'address':'127.0.0.1','port':vpn_port,'password':'isolated-benchmark-only'}]}
+  else:outsettings={'vnext':[{'address':'127.0.0.1','port':vpn_port,'users':[{'id':'48b62662-1c50-437e-9cee-941082d720ca','flow':'xtls-rprx-vision','encryption':'none'}]}]}
+  client={'log':{'loglevel':'error'},'inbounds':[{'listen':'127.0.0.1','port':11080,'protocol':'socks','settings':{'auth':'noauth','udp':False}}],'outbounds':[{'protocol':actual,'settings':outsettings,'streamSettings':{'network':'tcp','security':'tls','tlsSettings':clienttls}}]}
+  client['outbounds'][0]['sendThrough']='198.18.0.2'
+  if protocol in ['reality','xhttp']:
+   client['outbounds'][0]['streamSettings']={'network':'tcp','security':'reality','realitySettings':{'serverName':sniname+'.bench.local','fingerprint':'chrome','password':public,'shortId':'0123456789abcdef'}}
+  if protocol=='xhttp':
+   client['outbounds'][0]['streamSettings']['network']='xhttp';client['outbounds'][0]['streamSettings']['xhttpSettings']={'path':'/bench','mode':'auto'};outsettings['vnext'][0]['users'][0].pop('flow')
+  clientfile=write('vpn-client.json',client)
+  cconfig={'admin':{'listen':'127.0.0.1:12019'},'logging':{'logs':{'default':{'level':'ERROR'}}},'apps':{'layer4':{'servers':{'vpn':{'listen':['127.0.0.1:18443'],'matching_timeout':'1s','routes':[]}}}}}
+  for sni in ['grpc','vision','xhttp','trojan']:
+   handler={'handler':'proxy','upstreams':[{'dial':['127.0.0.1:19443']}]}
+   if caddy.startswith('epoll-'):handler['shared_epoll']=True
+   if caddy.startswith('kernel-'):handler['kernel_bidir']=True
+   if pp:handler['proxy_protocol']='v2'
+   cconfig['apps']['layer4']['servers']['vpn']['routes'].append({'match':[{'tls':{'sni':[sni+'.bench.local']}}],'handle':[handler]})
+  cconfig['apps']['layer4']['servers']['vpn']['routes'].append({'handle':[{'handler':'close'}]})
+  cfile=write('vpn-caddy.json',cconfig)
+  kernel_cohort=os.environ.get('BENCH_KERNEL')=='1'
+  if kernel_cohort:
+   cconfig['logging']['logs']['default']['level']='DEBUG'
+   cfile=write('vpn-caddy.json',cconfig)
+  run(role_args('vpn-server.log',[str(root/'bin'/core),'run','-test','-config',serverfile]));run([str(root/'bin/xray-prod'),'run','-test','-config',clientfile])
+  srv=spawn('vpn-server.log',[str(root/'bin'/core),'run','-config',serverfile]);cli=spawn('vpn-client.log',[str(root/'bin/xray-prod'),'run','-config',clientfile])
+  memory_observer=None
+  try:
+   release=os.environ.get('BENCH_RELEASE')=='1'
+   image_variant='prod-a' if bypass else caddy
+   image='bedolaga/caddy-l4:'+image_variant+'-20261003' if release else 'bedolaga/caddy-l4-bench:'+image_variant
+   if kernel_loader:
+    assert not release
+    image='bedolaga/caddy-l4-bench:kernel-loader-'+('bidir-'+image_variant if image_variant in ('prod-a','prod-b','smallpipe127-v1') else image_variant)
+   dockerargs=['docker','run','-d','--name','caddy-benchmark','--network','host','--cpus','0.35','--memory','512m','--memory-swap','512m','--ulimit','nofile=1048576:1048576','-v',cfile+':/config/caddy.json:ro',image]
+   if kernel_cohort:dockerargs[2:2]=['--cap-add=BPF','--cap-add=NET_ADMIN','--security-opt=seccomp=unconfined']
+   if uring_cohort:dockerargs[2:2]=['--security-opt=seccomp=unconfined']
+   resource_cap=os.environ.get('BENCH_SPLICE_CAPS')=='1'
+   if resource_cap:dockerargs[2:2]=['--cap-add=SYS_RESOURCE']
+   caddy_uid='10001:10001' if production_identity else os.environ.get('BENCH_CADDY_UID','0')
+   if caddy_uid!='0':
+    dockerargs[2:2]=['--tmpfs','/tmp:rw,mode=1777','-e','XDG_CONFIG_HOME=/tmp/config','-e','XDG_DATA_HOME=/tmp/data']
+    if not kernel_loader:dockerargs[2:2]=['--user',caddy_uid]
+   if kernel_loader:dockerargs[2:2]=['-e','CADDY_KERNEL_PEEK=1']
+   if os.environ.get('BENCH_BIDIR_DIAG')=='1':dockerargs[2:2]=['-e','CADDY_BIDIR_DIAG=1']
+   if kernel_loader:dockerargs[2:2]=['-e','CADDY_REPLY_BOOTSTRAP='+('1' if caddy.startswith('kernel-bidir-') else '0')]
+   if release:dockerargs.extend(['run','--config','/config/caddy.json'])
+   run(dockerargs)
+   time.sleep(1);pid=int(run(['docker','inspect','-f','{{.State.Pid}}','caddy-benchmark']))
+   image_id=run(['docker','inspect','-f','{{.Image}}','caddy-benchmark'])
+   capability_effective=next(l.split(':',1)[1].strip() for l in pathlib.Path(f'/proc/{pid}/status').read_text().splitlines() if l.startswith('CapEff:'))
+   if kernel_loader:
+    bootstrap_status=pathlib.Path(f'/proc/{pid}/status').read_text()
+    assert re.search(r'^Uid:\s+10001\s+10001\s+10001\s+10001',bootstrap_status,re.M)
+    assert int(capability_effective,16)==0 and re.search(r'^NoNewPrivs:\s+1',bootstrap_status,re.M)
+    assert re.search(r'^Gid:\s+10001\s+10001\s+10001\s+10001',bootstrap_status,re.M)
+    assert os.readlink(f'/proc/{pid}/exe')=='/caddy','Bootstrap did not exec Caddy'
+   cg=pathlib.Path('/sys/fs/cgroup')/pathlib.Path(f'/proc/{pid}/cgroup').read_text().strip().split('::',1)[1].lstrip('/')
+   (cg/'memory.high').write_text(str(384*1024*1024))
+   total_cpu=os.environ.get('BENCH_TOTAL_CPU','1')=='1'
+   if total_cpu:
+    if memory_from_start:
+     status=pathlib.Path(f'/proc/{srv.pid}/status').read_text()
+     assert re.search(r'^State:\s+T',status,re.M), 'Server launcher did not stop before exec'
+    (cg/'cgroup.procs').write_text(str(srv.pid))
+    if memory_from_start:
+     os.kill(srv.pid,signal.SIGCONT)
+     time.sleep(1)
+     assert srv.poll() is None, 'Server failed after cgroup-first exec'
+     assert pathlib.Path(f'/proc/{srv.pid}/cgroup').read_text()==pathlib.Path(f'/proc/{pid}/cgroup').read_text()
+   server_status=pathlib.Path(f'/proc/{srv.pid}/status').read_text().splitlines()
+   server_cap_eff=next(l.split(':',1)[1].strip() for l in server_status if l.startswith('CapEff:'))
+   server_uid=next(l.split(':',1)[1].strip() for l in server_status if l.startswith('Uid:'))
+   if production_identity:assert not int(server_cap_eff,16)&((1<<24)|(1<<21))
+   if resource_cap:assert int(capability_effective,16)&(1<<24),'SYS_RESOURCE requested but not effective'
+
+   generator=root/

@@ -1,0 +1,59 @@
+--- a/bufferevent_openssl.c
++++ b/bufferevent_openssl.c
+@@ -1124,8 +1124,8 @@
+ 		event_assign(&bev->ev_write, bev->ev_base, fd,
+ 		    EV_WRITE|EV_PERSIST|EV_FINALIZE,
+ 		    be_openssl_handshakeeventcb, bev_ssl);
+-		if (fd >= 0)
+-			bufferevent_enable(bev, bev->enabled);
++		if (fd >= 0 && bufferevent_enable(bev, bev->enabled) < 0)
++			return -1;
+ 		return 0;
+ 	}
+ }
+@@ -1375,18 +1375,27 @@
+ 	bev_p = &bev_ssl->bev;
+ 
+ 	if (bufferevent_init_common_(bev_p, base,
+-		&bufferevent_ops_openssl, tmp_options) < 0)
++		&bufferevent_ops_openssl, tmp_options) < 0) {
++		/* Common initialization already releases its partial buffers.
++		 * A general bufferevent destructor requires complete initialization. */
++		mm_free(bev_ssl);
++		bev_ssl = NULL;
+ 		goto err;
++	}
+ 
+ 	/* Don't explode if we decide to realloc a chunk we're writing from in
+ 	 * the output buffer. */
+ 	SSL_set_mode(ssl, SSL_MODE_ACCEPT_MOVING_WRITE_BUFFER);
+ 
+-	bev_ssl->underlying = underlying;
+ 	bev_ssl->ssl = ssl;
+ 
+ 	bev_ssl->outbuf_cb = evbuffer_add_cb(bev_p->bev.output,
+ 	    be_openssl_outbuf_cb, bev_ssl);
++	if (!bev_ssl->outbuf_cb)
++		goto err;
++	/* Do not expose an underlying reference before callback allocation
++	 * succeeds; the finalizer drops the reference acquired below. */
++	bev_ssl->underlying = underlying;
+ 
+ 	if (options & BEV_OPT_THREADSAFE)
+ 		bufferevent_enable_locking_(&bev_ssl->bev.bev, NULL);
+@@ -1419,6 +1428,15 @@
+ 		SSL_free(ssl);
+ 	if (bev_ssl) {
+ 		bev_ssl->ssl = NULL;
++		/* SSL was handled above. Failed construction leaves the socket
++		 * descriptor with the caller, as for an allocation failure. */
++		bev_ssl->bev.options &= ~BEV_OPT_CLOSE_ON_FREE;
++		/* Finalize-many chooses the read callback even if fd/state setup
++		 * never initialized it. Keep its finalizer argument valid. */
++		if (!event_initialized(&bev_p->bev.ev_read))
++			bev_p->bev.ev_read.ev_evcallback.evcb_arg = &bev_p->bev;
++		if (!event_initialized(&bev_p->bev.ev_write))
++			bev_p->bev.ev_write.ev_evcallback.evcb_arg = &bev_p->bev;
+ 		bufferevent_free(&bev_ssl->bev.bev);
+ 	}
+ 	return NULL;

@@ -1,0 +1,8 @@
+bin/
+*.tar.gz
+*.pprof
+__pycache__/
+*.pyc
+private/
+.env
+*.key

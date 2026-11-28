@@ -1,0 +1,63 @@
+--- a/src/runtime/type.go
++++ b/src/runtime/type.go
+@@ -522,23 +522,37 @@
+-	// Allocate a very rough estimate of the number of types.
+-	ret := make([]*_type, 0, md.typedesclen/(2*unsafe.Sizeof(_type{})))
+-
+-	td := md.types
+-
+-	// We have to increment by the pointer size to match the
+-	// increment in cmd/link/internal/data.go createRelroSect
+-	// in allocateDataSections.
+-	//
+-	// The linker doesn't do that increment when runtime.types
+-	// has a non-zero size, but in that case the runtime.types
+-	// symbol itself pushes the other symbols forward.
+-	// So either way this increment is correct.
+-	td += goarch.PtrSize
+-
+-	etypedesc := md.types + md.typedesclen
+-	for td < etypedesc {
+-		td = alignUp(td, goarch.PtrSize)
+-
+-		typ := (*_type)(unsafe.Pointer(td))
+-		ret = append(ret, typ)
+-
+-		td += uintptr(typ.DescriptorSize())
++	var ret []*_type
++	if len(md.typelinksindex) != 0 {
++		ret = make([]*_type, len(md.typelinksindex))
++		previous := uintptr(0)
++		for i, off := range md.typelinksindex {
++			offset := uintptr(off)
++			if offset < goarch.PtrSize || offset >= md.typedesclen || offset <= previous {
++				throw("invalid linker type index")
++			}
++			ret[i] = (*_type)(unsafe.Pointer(md.types + offset))
++			previous = offset
++		}
++	} else {
++		// Allocate a very rough estimate of the number of types.
++		ret = make([]*_type, 0, md.typedesclen/(2*unsafe.Sizeof(_type{})))
++
++		td := md.types
++
++		// We have to increment by the pointer size to match the
++		// increment in cmd/link/internal/data.go createRelroSect
++		// in allocateDataSections.
++		//
++		// The linker doesn't do that increment when runtime.types
++		// has a non-zero size, but in that case the runtime.types
++		// symbol itself pushes the other symbols forward.
++		// So either way this increment is correct.
++		td += goarch.PtrSize
++
++		etypedesc := md.types + md.typedesclen
++		for td < etypedesc {
++			td = alignUp(td, goarch.PtrSize)
++
++			typ := (*_type)(unsafe.Pointer(td))
++			ret = append(ret, typ)
++
++			td += uintptr(typ.DescriptorSize())
++		}

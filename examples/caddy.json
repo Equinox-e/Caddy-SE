@@ -1,0 +1,23 @@
+{
+  "admin": {"disabled": true},
+  "apps": {
+    "layer4": {
+      "servers": {
+        "vpn": {
+          "listen": [":443"],
+          "routes": [
+            {
+              "match": [{"tls": {"sni": ["vpn.example.com"]}}],
+              "handle": [{
+                "handler": "proxy",
+                "upstreams": [{"dial": ["127.0.0.1:10443"]}],
+                "fd_handoff_socket": "/handoff/10443.sock"
+              }]
+            },
+            {"handle": [{"handler": "close"}]}
+          ]
+        }
+      }
+    }
+  }
+}

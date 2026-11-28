@@ -1,0 +1,63 @@
+--- a/native-http2.c
++++ b/native-http2.c
+@@ -23,7 +23,7 @@
+ 
+ enum { origin_capacity=64, header_capacity=64, header_bytes=16384,
+        origin_header_limit=header_bytes+2*header_capacity, origin_inline_header_bytes=512,
+-       origin_read_size=16384, body_high=65536, body_low=32768,
++       origin_read_size=65536, body_high=65536, body_low=32768,
+        output_limit=65536, client_capacity=128, data_batch=16384,
+        request_body_limit=65536, request_body_slots=64, client_request_body_slots=16 };
+ 
+@@ -49,7 +49,7 @@
+     size_t overflow_capacity;
+     size_t used,header_count;
+     uint64_t deadline_ms;
+-    bool head,headers_done,complete,paused,eof;
++    bool head,headers_done,complete,paused,eof,read_bulk_mode;
+ };
+ struct proxy {
+     struct event_base *base;
+@@ -368,6 +368,11 @@
+             return HPE_USER;
+     }
+     o->inflight->batch_body=!o->head && (p->flags&F_CONTENT_LENGTH) && p->content_length>body_high;
++    if (o->inflight->batch_body) {
++        bufferevent_setwatermark(o->bev,EV_READ,0,origin_read_size);
++        bufferevent_set_max_single_read(o->bev,origin_read_size);
++        o->read_bulk_mode=true;
++    }
+     return o->head ? 1 : 0;
+ }
+ 
+@@ -534,7 +539,9 @@
+ static bool connect_origin(struct proxy *p,struct origin *o) {
+     o->bev=bufferevent_socket_new(p->base,-1,BEV_OPT_CLOSE_ON_FREE);
+     if (!o->bev) return false;
+-    bufferevent_setwatermark(o->bev,EV_READ,0,origin_read_size);
++    bufferevent_setwatermark(o->bev,EV_READ,0,16384);
++    bufferevent_set_max_single_read(o->bev,16384);
++    o->read_bulk_mode=false;
+     bufferevent_setcb(o->bev,read_origin,NULL,origin_event,o);
+     struct sockaddr_in addr={.sin_family=AF_INET,.sin_port=htons(p->port),
+                              .sin_addr=p->origin_address};
+@@ -620,6 +627,11 @@
+     release_request_headers(s);
+     bool reuse_for_direct_write=origin->bev && !s->request_body;
+     if (!origin->bev && !connect_origin(p,origin)) return simple_response(s,"502");
++    if (origin->read_bulk_mode) {
++        bufferevent_setwatermark(origin->bev,EV_READ,0,16384);
++        bufferevent_set_max_single_read(origin->bev,16384);
++        origin->read_bulk_mode=false;
++    }
+     if (send_origin_request(origin,request,used,reuse_for_direct_write) ||
+         (s->request_body && bufferevent_write_buffer(origin->bev,s->request_body))) {
+         close_origin(origin);
+@@ -826,7 +838,6 @@
+     inet_ntop(AF_INET,&ipv4->sin_addr,c->peer,sizeof(c->peer));
+     c->bev=bufferevent_openssl_socket_new(p->base,fd,ssl,BUFFEREVENT_SSL_ACCEPTING,
+                                          BEV_OPT_CLOSE_ON_FREE|BEV_OPT_DEFER_CALLBACKS);
+-    /* CLOSE_ON_FREE consumes ssl on constructor failure too. */
+     if (!c->bev) { free(c); evutil_closesocket(fd); return; }
+     c->next=p->connections;
+     c->prev=&p->connections;

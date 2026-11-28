@@ -1,0 +1,7 @@
+{
+  "runtime/type.go": "4e8526f01eeec54b6ca974bb99982fa05fe63c20216593baa11e835ffa92321a",
+  "runtime/symtab.go": "50ce6d14b3885a8847086281a221ace995603c2b942e06c46935a15c0d66e17d",
+  "cmd/link/internal/ld/data.go": "2f51cea9197f1fc3dc4ccb62738f807400817a9759b960c5fbcf4403d7f5f08d",
+  "cmd/link/internal/ld/symtab.go": "fc354c99de5cf836fbf91791c0c995a550d364451615950b5d59faab33154d89",
+  "cmd/link/internal/ld/lib.go": "8a7db5edeb42ef7bcf7c19609e76ea552d14b214093c5616073e7517063c5667"
+}

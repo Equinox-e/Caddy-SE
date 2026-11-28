@@ -1,0 +1,21 @@
+--- a/src/cmd/link/internal/ld/data.go
++++ b/src/cmd/link/internal/ld/data.go
+@@ -2520,0 +2521,3 @@
++		typeIndex := ldr.Lookup("go:link.typelinkindex", 0)
++		typeIndexPosition := int64(0)
++
+@@ -2530,0 +2534,9 @@
++			if typeIndex != 0 {
++				if typeLinkSize > int64(^uint32(0)) || 4*typeIndexPosition >= ldr.SymSize(typeIndex) {
++					Errorf("internal error: type index bounds")
++				} else {
++					index := ldr.MakeSymbolUpdater(typeIndex)
++					index.SetUint32(ctxt.Arch, 4*typeIndexPosition, uint32(typeLinkSize))
++					typeIndexPosition++
++				}
++			}
+@@ -2531,0 +2544,4 @@
++		}
++
++		if typeIndex != 0 && 4*typeIndexPosition != ldr.SymSize(typeIndex) {
++			Errorf("internal error: type index count mismatch")

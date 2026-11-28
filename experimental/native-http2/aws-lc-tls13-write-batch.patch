@@ -1,0 +1,61 @@
+--- a/ssl/s3_pkt.cc
++++ b/ssl/s3_pkt.cc
+@@ -68,7 +68,13 @@
+                                     hs->early_data_written});
+     }
+ 
+-    const size_t to_write = std::min(max_send_fragment, in.size());
++    // Batch a bounded group of standard TLS 1.3 records in one transport
++    // write. Partial-write and early-data semantics retain the original path.
++    const bool batch = !is_early_data_write &&
++        ssl_protocol_version(ssl) >= TLS1_3_VERSION &&
++        !(ssl->mode & SSL_MODE_ENABLE_PARTIAL_WRITE);
++    const size_t write_limit = batch ? 4 * max_send_fragment : max_send_fragment;
++    const size_t to_write = std::min(write_limit, in.size());
+     size_t bytes_written;
+     int ret = do_tls_write(ssl, &bytes_written, SSL3_RT_APPLICATION_DATA,
+                            in.subspan(0, to_write));
+@@ -124,7 +130,7 @@
+   }
+ 
+   SSLBuffer *buf = &ssl->s3->write_buffer;
+-  if (in.size() > SSL3_RT_MAX_PLAIN_LENGTH || buf->size() > 0) {
++  if (in.size() > 4 * SSL3_RT_MAX_PLAIN_LENGTH || buf->size() > 0) {
+     OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
+     return -1;
+   }
+@@ -146,7 +152,9 @@
+ 
+   size_t max_out = pending_flight.size();
+   if (!in.empty()) {
+-    const size_t max_ciphertext_len = in.size() + SSL_max_seal_overhead(ssl);
++    const size_t fragment = ssl->max_send_fragment;
++    const size_t records = (in.size() + fragment - 1) / fragment;
++    const size_t max_ciphertext_len = in.size() + records * SSL_max_seal_overhead(ssl);
+     if (max_ciphertext_len < in.size() ||
+         max_out + max_ciphertext_len < max_out) {
+       OPENSSL_PUT_ERROR(SSL, ERR_R_OVERFLOW);
+@@ -176,12 +184,17 @@
+   }
+ 
+   if (!in.empty()) {
+-    size_t ciphertext_len;
+-    if (!tls_seal_record(ssl, buf->remaining().data(), &ciphertext_len,
+-                         buf->remaining().size(), type, in.data(), in.size())) {
+-      return -1;
+-    }
+-    buf->DidWrite(ciphertext_len);
++    Span<const uint8_t> remaining = in;
++    while (!remaining.empty()) {
++      const size_t count = std::min(size_t{ssl->max_send_fragment}, remaining.size());
++      size_t ciphertext_len;
++      if (!tls_seal_record(ssl, buf->remaining().data(), &ciphertext_len,
++                           buf->remaining().size(), type, remaining.data(), count)) {
++        return -1;
++      }
++      buf->DidWrite(ciphertext_len);
++      remaining = remaining.subspan(count);
++    }
+   }
+ 
+   // Now that we've made progress on the connection, uncork KeyUpdate

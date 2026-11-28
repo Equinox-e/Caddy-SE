@@ -1,0 +1,6 @@
+# Supply a directory containing the unchanged stock executable and its assets:
+# docker buildx build --build-context stock-xray=./stock-xray -f Dockerfile.vpn .
+ARG CADDY_BASE=caddy-se/caddy:local
+FROM ${CADDY_BASE}
+COPY --from=stock-xray / /opt/xray/
+CMD ["vpn", "--config", "/config/caddy.json", "--xray-config", "/config/xray.json", "--xray", "/opt/xray/xray"]

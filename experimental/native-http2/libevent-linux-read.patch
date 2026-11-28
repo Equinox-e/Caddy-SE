@@ -1,0 +1,21 @@
+--- a/buffer.c
++++ b/buffer.c
+@@ -2213,0 +2214,3 @@
++#ifdef __linux__
++#define EVBUFFER_MAX_READ	16384
++#else
+@@ -2214,0 +2218 @@
++#endif
+@@ -2266,0 +2271 @@
++#ifndef __linux__
+@@ -2285,0 +2291,2 @@
++#endif
++
+@@ -2308,0 +2316,5 @@
++#ifdef __linux__
++	/* The socket event already reports readiness. Let readv return the
++	 * available bytes instead of making a separate FIONREAD call. */
++	n = EVBUFFER_MAX_READ;
++#else
+@@ -2311,0 +2324 @@
++#endif

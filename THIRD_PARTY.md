@@ -1,0 +1,7 @@
+# Third-party notices
+
+Caddy and caddy-l4 retain their upstream Apache-2.0 notices. The source tree includes the local changes described in the README.
+
+The native Linux release links AWS-LC v5.15.0, llhttp v9.4.3 and zlib 1.4. The worker's AWS-LC changes are provided as patches. The standard AWS-LC license and notice, llhttp license and zlib notice travel with the source and binary release. See [`licenses`](licenses).
+
+The benchmark obtains nginx from the official Docker image. The separate VPN fixture uses an official stock Xray executable supplied by the operator. nginx and Xray retain their own upstream terms. The published benchmark container derives from the official Python image, which retains base OS packaging notices.

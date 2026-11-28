@@ -1,0 +1,26 @@
+--- a/src/cmd/link/internal/ld/symtab.go
++++ b/src/cmd/link/internal/ld/symtab.go
+@@ -786,0 +787,23 @@
++	// This private format is qualified only for the pinned Linux/amd64 ABI.
++	// The original moduledata prefix is unchanged; other links keep a nil tail.
++	if ctxt.Arch.Name == "amd64" && ctxt.HeadType == objabi.Hlinux &&
++		ctxt.LinkMode == LinkInternal && ctxt.BuildMode == BuildModeExe && moduledata.Size() == 592 {
++		count := int64(0)
++		for s := loader.Sym(1); s < nsym; s++ {
++			if symGroupType[s] == sym.STYPE && ldr.IsTypelink(s) {
++				count++
++			}
++		}
++		if count > 0 {
++			index := ldr.CreateSymForUpdate("go:link.typelinkindex", 0)
++			index.SetType(sym.SRODATA)
++			index.SetLocal(true)
++			index.SetAlign(4)
++			index.SetSize(4 * count)
++			index.Grow(index.Size())
++			ldr.SetAttrReachable(index.Sym(), true)
++			moduledata.SetAddr(ctxt.Arch, 568, index.Sym())
++			moduledata.SetUint(ctxt.Arch, 576, uint64(count))
++			moduledata.SetUint(ctxt.Arch, 584, uint64(count))
++		}
++	}

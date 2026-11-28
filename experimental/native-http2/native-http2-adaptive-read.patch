@@ -1,0 +1,50 @@
+--- a/native-http2.c
++++ b/native-http2.c
+@@ -23,7 +23,7 @@
+ 
+ enum { origin_capacity=64, header_capacity=64, header_bytes=16384,
+        origin_header_limit=header_bytes+2*header_capacity, origin_inline_header_bytes=512,
+-       origin_read_size=16384, body_high=65536, body_low=32768,
++       origin_read_size=65536, body_high=65536, body_low=32768,
+        output_limit=65536, client_capacity=128, data_batch=16384,
+        request_body_limit=65536, request_body_slots=64, client_request_body_slots=16 };
+ 
+@@ -96,7 +96,7 @@
+     (void)type; (void)connection_window; (void)stream_window;
+     (void)peer_frame_size; (void)userdata;
+     struct stream *s=nghttp2_session_get_stream_user_data(session,stream_id);
+-    const size_t maximum=16384;
++    const size_t maximum=16375;
+     if (s && s->response_complete && !s->batch_body && s->body) {
+         size_t available=evbuffer_get_length(s->body);
+         if (available<maximum) return (nghttp2_ssize)(available ? available : 1);
+@@ -368,6 +368,10 @@
+             return HPE_USER;
+     }
+     o->inflight->batch_body=!o->head && (p->flags&F_CONTENT_LENGTH) && p->content_length>body_high;
++    if (o->inflight->batch_body) {
++        bufferevent_setwatermark(o->bev,EV_READ,0,origin_read_size);
++        bufferevent_set_max_single_read(o->bev,origin_read_size);
++    }
+     return o->head ? 1 : 0;
+ }
+ 
+@@ -534,7 +538,8 @@
+ static bool connect_origin(struct proxy *p,struct origin *o) {
+     o->bev=bufferevent_socket_new(p->base,-1,BEV_OPT_CLOSE_ON_FREE);
+     if (!o->bev) return false;
+-    bufferevent_setwatermark(o->bev,EV_READ,0,origin_read_size);
++    bufferevent_setwatermark(o->bev,EV_READ,0,16384);
++    bufferevent_set_max_single_read(o->bev,16384);
+     bufferevent_setcb(o->bev,read_origin,NULL,origin_event,o);
+     struct sockaddr_in addr={.sin_family=AF_INET,.sin_port=htons(p->port),
+                              .sin_addr=p->origin_address};
+@@ -620,6 +625,8 @@
+     release_request_headers(s);
+     bool reuse_for_direct_write=origin->bev && !s->request_body;
+     if (!origin->bev && !connect_origin(p,origin)) return simple_response(s,"502");
++    bufferevent_setwatermark(origin->bev,EV_READ,0,16384);
++    bufferevent_set_max_single_read(origin->bev,16384);
+     if (send_origin_request(origin,request,used,reuse_for_direct_write) ||
+         (s->request_body && bufferevent_write_buffer(origin->bev,s->request_body))) {
+         close_origin(origin);

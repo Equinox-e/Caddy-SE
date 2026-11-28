@@ -1,0 +1,177 @@
+{
+  "revision": "R1811",
+  "scope": "HTTP plus three synthetic VPN control flows",
+  "nginx": "1.31.8",
+  "connections": 64,
+  "window_seconds": 20,
+  "rows": [
+    {
+      "series": "main",
+      "requests_per_second": 100,
+      "response_bytes": 1024,
+      "order": 1,
+      "passed": true,
+      "caddy_se": {
+        "http_actual_rps": 100.04810913876288,
+        "http_body_mib_s": 0.09770323158082313,
+        "cpu_seconds": 0.34547,
+        "peak_cgroup_mib": 13.40625,
+        "http_p99_ms": 0.492208
+      },
+      "nginx": {
+        "http_actual_rps": 100.03794839534429,
+        "http_body_mib_s": 0.0976933089798284,
+        "cpu_seconds": 0.491414,
+        "peak_cgroup_mib": 18.70703125,
+        "http_p99_ms": 3.964834
+      }
+    },
+    {
+      "series": "main",
+      "requests_per_second": 100,
+      "response_bytes": 1024,
+      "order": 2,
+      "passed": true,
+      "caddy_se": {
+        "http_actual_rps": 100.04826636017634,
+        "http_body_mib_s": 0.09770338511735971,
+        "cpu_seconds": 0.382714,
+        "peak_cgroup_mib": 13.32421875,
+        "http_p99_ms": 0.60952
+      },
+      "nginx": {
+        "http_actual_rps": 100.04814187024452,
+        "http_body_mib_s": 0.09770326354516067,
+        "cpu_seconds": 0.522967,
+        "peak_cgroup_mib": 18.7421875,
+        "http_p99_ms": 0.791725
+      }
+    },
+    {
+      "series": "main",
+      "requests_per_second": 700,
+      "response_bytes": 524288,
+      "order": 1,
+      "passed": true,
+      "caddy_se": {
+        "http_actual_rps": 699.9692495459028,
+        "http_body_mib_s": 349.9846247729514,
+        "cpu_seconds": 16.170424,
+        "peak_cgroup_mib": 14.48046875,
+        "http_p99_ms": 4.12924
+      },
+      "nginx": {
+        "http_actual_rps": 699.9250129388025,
+        "http_body_mib_s": 349.96250646940126,
+        "cpu_seconds": 24.832504,
+        "peak_cgroup_mib": 21.41796875,
+        "http_p99_ms": 5.598986
+      }
+    },
+    {
+      "series": "main",
+      "requests_per_second": 700,
+      "response_bytes": 524288,
+      "order": 2,
+      "passed": true,
+      "caddy_se": {
+        "http_actual_rps": 699.9585787961681,
+        "http_body_mib_s": 349.97928939808406,
+        "cpu_seconds": 16.604148,
+        "peak_cgroup_mib": 14.515625,
+        "http_p99_ms": 4.148709
+      },
+      "nginx": {
+        "http_actual_rps": 699.8843959650005,
+        "http_body_mib_s": 349.94219798250026,
+        "cpu_seconds": 28.733877,
+        "peak_cgroup_mib": 27.0390625,
+        "http_p99_ms": 104.79183
+      }
+    },
+    {
+      "series": "main",
+      "requests_per_second": 6000,
+      "response_bytes": 1024,
+      "order": 1,
+      "passed": true,
+      "caddy_se": {
+        "http_actual_rps": 5999.977760182435,
+        "http_body_mib_s": 5.8593532814281595,
+        "cpu_seconds": 8.931037,
+        "peak_cgroup_mib": 13.78515625,
+        "http_p99_ms": 0.333111
+      },
+      "nginx": {
+        "http_actual_rps": 5999.958356989026,
+        "http_body_mib_s": 5.859334332997095,
+        "cpu_seconds": 12.685768,
+        "peak_cgroup_mib": 18.92578125,
+        "http_p99_ms": 0.42194
+      }
+    },
+    {
+      "series": "main",
+      "requests_per_second": 6000,
+      "response_bytes": 1024,
+      "order": 2,
+      "passed": true,
+      "caddy_se": {
+        "http_actual_rps": 5999.982915048649,
+        "http_body_mib_s": 5.859358315477197,
+        "cpu_seconds": 9.271832,
+        "peak_cgroup_mib": 13.78125,
+        "http_p99_ms": 0.35867
+      },
+      "nginx": {
+        "http_actual_rps": 5999.94996461726,
+        "http_body_mib_s": 5.859326137321543,
+        "cpu_seconds": 13.299313,
+        "peak_cgroup_mib": 18.58984375,
+        "http_p99_ms": 0.908968
+      }
+    },
+    {
+      "series": "holdout",
+      "requests_per_second": 100,
+      "response_bytes": 1024,
+      "order": 1,
+      "passed": true,
+      "caddy_se": {
+        "http_actual_rps": 100.04843748053636,
+        "http_body_mib_s": 0.0977035522270863,
+        "cpu_seconds": 0.362011,
+        "peak_cgroup_mib": 13.63671875,
+        "http_p99_ms": 0.497423
+      },
+      "nginx": {
+        "http_actual_rps": 100.04797262769509,
+        "http_body_mib_s": 0.09770309826923348,
+        "cpu_seconds": 0.544236,
+        "peak_cgroup_mib": 18.84765625,
+        "http_p99_ms": 0.69051
+      }
+    },
+    {
+      "series": "holdout",
+      "requests_per_second": 100,
+      "response_bytes": 1024,
+      "order": 2,
+      "passed": true,
+      "caddy_se": {
+        "http_actual_rps": 100.04830646387758,
+        "http_body_mib_s": 0.09770342428113045,
+        "cpu_seconds": 0.369662,
+        "peak_cgroup_mib": 13.41796875,
+        "http_p99_ms": 0.479475
+      },
+      "nginx": {
+        "http_actual_rps": 100.0475235491492,
+        "http_body_mib_s": 0.09770265971596602,
+        "cpu_seconds": 0.54336,
+        "peak_cgroup_mib": 18.63671875,
+        "http_p99_ms": 0.958468
+      }
+    }
+  ]
+}

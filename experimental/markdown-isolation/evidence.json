@@ -1,0 +1,157 @@
+{
+  "research_only": true,
+  "default_build_enabled": false,
+  "source_qualification": {
+    "complete": true,
+    "performance_qualified": false,
+    "default_build_not_enabled": true,
+    "archive_sha256": "467b74a57ec8f11cdaffac6c106ed7c391194ba225efab80d71322ee647c98ea",
+    "caddy_sha256": "8e2c13974d06a00c1675e92394a1e60719730dd2e56325d39ce6531e67247117",
+    "helper_sha256": "3edbb4b8ae3d805c0903d4bb5064a3053f1ea1e19c687107b19a84cfdf433fce",
+    "reference_files": 829,
+    "changed_source_files": [
+      "caddy-core/modules/caddyhttp/templates/markdown_inline.go",
+      "caddy-core/modules/caddyhttp/templates/markdown_process_linux.go",
+      "caddy-core/modules/caddyhttp/templates/markdown_process_other.go",
+      "caddy-core/modules/caddyhttp/templates/markdown_worker.go",
+      "caddy-core/modules/caddyhttp/templates/markdown_worker_test.go",
+      "caddy-core/modules/caddyhttp/templates/tplcontext.go",
+      "cmd/bedolaga-caddy/markdownworker/main.go"
+    ],
+    "module_and_command_inventory_identical": true,
+    "frontend_chroma_goldmark_not_linked": true,
+    "inline_template_tests_passed": true,
+    "isolated_template_race_tests_passed": true,
+    "vpn_runtime_tests_passed": true,
+    "test_functions_passed": 14,
+    "full_core_race_lint_multiplatform_and_production_qualification": false,
+    "active_http_and_renderer_lifecycle_not_qualified": true,
+    "scope": "Linux Go1.25 source/component diagnostic; no default integration; helper adds per-request startup and experimental deadline/fanout semantics",
+    "baseline_caddy_sha256": "9c06d9f33df252278d5816d0f02ccf138573b4f89c11c0c117b7858399580184"
+  },
+  "package_reproduction": {
+    "complete": true,
+    "prepared_files": 835,
+    "overlay_files": 7,
+    "all_qualified_source_bytes_reproduced": true,
+    "prepare_script_sha256": "75538d5d43701d2dd0b3f385d8704ae51c422f6dce7717320df43511b679698e",
+    "caddy_sha256": "8e2c13974d06a00c1675e92394a1e60719730dd2e56325d39ce6531e67247117",
+    "helper_sha256": "3edbb4b8ae3d805c0903d4bb5064a3053f1ea1e19c687107b19a84cfdf433fce",
+    "default_build_enabled": false,
+    "first_local_attempt_rejected_crlf_checkout_before_writing_output": true,
+    "correction": "accept LF normalization only when it matches the original exact qualified hash; no source gate relaxed"
+  },
+  "dedicated_windows": 8,
+  "seconds": 15,
+  "repeats": 2,
+  "comparator": "same R19 Go-managed source, Go1.25.1; not production/nginx/current Go1.27 image",
+  "renderer_active_during_windows": false,
+  "http_admin_idle_during_windows": true,
+  "active_http_resources_not_qualified": true,
+  "post_window_markdown_identical_and_http_reload_same_pids": true,
+  "paired_comparisons": [
+    {
+      "profile": "balanced",
+      "repeat": 0,
+      "cpu_percent": 0.26569558850222386,
+      "rss_percent": -4.735652120048329,
+      "baseline_caddy_rss_mb": 49.2544,
+      "isolated_caddy_rss_mb": 43.97056,
+      "baseline_rss_mb": 132.247552,
+      "isolated_rss_mb": 125.984768,
+      "baseline_p99": {
+        "lower_ms": 0.64,
+        "upper_ms": 0.646,
+        "reported_upper_ms": 0.645,
+        "rank": 39558
+      },
+      "isolated_p99": {
+        "lower_ms": 0.625,
+        "upper_ms": 0.631,
+        "reported_upper_ms": 0.63,
+        "rank": 39562
+      },
+      "vpn_p99_strictly_better": true,
+      "baseline_markdown_first_ns_diagnostic_only": 3969027,
+      "isolated_markdown_first_ns_diagnostic_only": 16284201
+    },
+    {
+      "profile": "balanced",
+      "repeat": 1,
+      "cpu_percent": 3.7415989060568755,
+      "rss_percent": -4.148567831287375,
+      "baseline_caddy_rss_mb": 49.09056,
+      "isolated_caddy_rss_mb": 43.442176,
+      "baseline_rss_mb": 130.12992,
+      "isolated_rss_mb": 124.731392,
+      "baseline_p99": {
+        "lower_ms": 0.62,
+        "upper_ms": 0.626,
+        "reported_upper_ms": 0.625,
+        "rank": 39562
+      },
+      "isolated_p99": {
+        "lower_ms": 0.755,
+        "upper_ms": 0.761,
+        "reported_upper_ms": 0.76,
+        "rank": 39561
+      },
+      "vpn_p99_strictly_better": false,
+      "baseline_markdown_first_ns_diagnostic_only": 4282258,
+      "isolated_markdown_first_ns_diagnostic_only": 16474569
+    },
+    {
+      "profile": "xhttp-heavy",
+      "repeat": 0,
+      "cpu_percent": -2.203344146927655,
+      "rss_percent": -3.9027080014704008,
+      "baseline_caddy_rss_mb": 49.451008,
+      "isolated_caddy_rss_mb": 42.409984,
+      "baseline_rss_mb": 133.709824,
+      "isolated_rss_mb": 128.49152,
+      "baseline_p99": {
+        "lower_ms": 1.22,
+        "upper_ms": 1.226,
+        "reported_upper_ms": 1.225,
+        "rank": 39561
+      },
+      "isolated_p99": {
+        "lower_ms": 0.71,
+        "upper_ms": 0.716,
+        "reported_upper_ms": 0.715,
+        "rank": 39560
+      },
+      "vpn_p99_strictly_better": true,
+      "baseline_markdown_first_ns_diagnostic_only": 3915370,
+      "isolated_markdown_first_ns_diagnostic_only": 16751846
+    },
+    {
+      "profile": "xhttp-heavy",
+      "repeat": 1,
+      "cpu_percent": 1.490066698273118,
+      "rss_percent": -5.912400187881617,
+      "baseline_caddy_rss_mb": 48.76288,
+      "isolated_caddy_rss_mb": 43.1104,
+      "baseline_rss_mb": 139.526144,
+      "isolated_rss_mb": 131.2768,
+      "baseline_p99": {
+        "lower_ms": 0.94,
+        "upper_ms": 0.946,
+        "reported_upper_ms": 0.945,
+        "rank": 39560
+      },
+      "isolated_p99": {
+        "lower_ms": 1.115,
+        "upper_ms": 1.121,
+        "reported_upper_ms": 1.12,
+        "rank": 39560
+      },
+      "vpn_p99_strictly_better": false,
+      "baseline_markdown_first_ns_diagnostic_only": 4467190,
+      "isolated_markdown_first_ns_diagnostic_only": 16396427
+    }
+  ],
+  "pilot_archive_sha256": "4599bc84daf147ba6c45f527a1785d156a648ef67fe9fd78279e5c2b70a09dcf",
+  "decision": "retain repeatable idle-profile memory finding; no per-request-process/default promotion",
+  "proves_whole_goal": false
+}
