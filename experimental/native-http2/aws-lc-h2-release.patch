@@ -1,0 +1,246 @@
+--- a/ssl/internal.h
++++ b/ssl/internal.h
+@@ -1318,6 +1318,10 @@
+   // on error.
+   bool EnsureCap(size_t header_len, size_t new_cap);
+ 
++  // Only the stream TLS record sender may exchange spare allocations.
++  bool EnsureTLSWriteCap(size_t header_len, size_t new_cap);
++  void ReleaseTLSWriteCap();
++
+   // DidWrite extends the buffer by |len|. The caller must have filled in to
+   // this point.
+   void DidWrite(size_t len);
+@@ -1341,6 +1345,8 @@
+   bool DeserializeBufferView(CBS &cbb, Span<uint8_t> &view);
+ 
+  private:
++  bool EnsureCapInternal(size_t header_len, size_t new_cap, bool tls_write);
++
+   // buf_ is the memory allocated for this buffer.
+   uint8_t *buf_ = nullptr;
+   // buf_allocated_ is true if |buf_| points to allocated data and must be freed
+--- a/ssl/s3_pkt.cc
++++ b/ssl/s3_pkt.cc
+@@ -68,7 +68,13 @@
+                                     hs->early_data_written});
+     }
+ 
+-    const size_t to_write = std::min(max_send_fragment, in.size());
++    // Batch a bounded group of standard TLS 1.3 records in one transport
++    // write. Partial-write and early-data semantics retain the original path.
++    const bool batch = !is_early_data_write &&
++        ssl_protocol_version(ssl) >= TLS1_3_VERSION &&
++        !(ssl->mode & SSL_MODE_ENABLE_PARTIAL_WRITE);
++    const size_t write_limit = batch ? 4 * max_send_fragment : max_send_fragment;
++    const size_t to_write = std::min(write_limit, in.size());
+     size_t bytes_written;
+     int ret = do_tls_write(ssl, &bytes_written, SSL3_RT_APPLICATION_DATA,
+                            in.subspan(0, to_write));
+@@ -124,7 +130,7 @@
+   }
+ 
+   SSLBuffer *buf = &ssl->s3->write_buffer;
+-  if (in.size() > SSL3_RT_MAX_PLAIN_LENGTH || buf->size() > 0) {
++  if (in.size() > 4 * SSL3_RT_MAX_PLAIN_LENGTH || buf->size() > 0) {
+     OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
+     return -1;
+   }
+@@ -146,7 +152,9 @@
+ 
+   size_t max_out = pending_flight.size();
+   if (!in.empty()) {
+-    const size_t max_ciphertext_len = in.size() + SSL_max_seal_overhead(ssl);
++    const size_t fragment = ssl->max_send_fragment;
++    const size_t records = (in.size() + fragment - 1) / fragment;
++    const size_t max_ciphertext_len = in.size() + records * SSL_max_seal_overhead(ssl);
+     if (max_ciphertext_len < in.size() ||
+         max_out + max_ciphertext_len < max_out) {
+       OPENSSL_PUT_ERROR(SSL, ERR_R_OVERFLOW);
+@@ -161,8 +169,11 @@
+     return 1;
+   }
+ 
+-  if (!buf->EnsureCap(pending_flight.size() + ssl_seal_align_prefix_len(ssl),
+-                      max_out)) {
++  const size_t header_len = pending_flight.size() + ssl_seal_align_prefix_len(ssl);
++  const bool reusable = type == SSL3_RT_APPLICATION_DATA && pending_flight.empty() &&
++      !SSL_in_init(ssl) && ssl_protocol_version(ssl) == TLS1_3_VERSION;
++  if (!(reusable ? buf->EnsureTLSWriteCap(header_len, max_out)
++                 : buf->EnsureCap(header_len, max_out))) {
+     return -1;
+   }
+ 
+@@ -176,12 +187,17 @@
+   }
+ 
+   if (!in.empty()) {
+-    size_t ciphertext_len;
+-    if (!tls_seal_record(ssl, buf->remaining().data(), &ciphertext_len,
+-                         buf->remaining().size(), type, in.data(), in.size())) {
+-      return -1;
+-    }
+-    buf->DidWrite(ciphertext_len);
++    Span<const uint8_t> remaining = in;
++    while (!remaining.empty()) {
++      const size_t count = std::min(size_t{ssl->max_send_fragment}, remaining.size());
++      size_t ciphertext_len;
++      if (!tls_seal_record(ssl, buf->remaining().data(), &ciphertext_len,
++                           buf->remaining().size(), type, remaining.data(), count)) {
++        return -1;
++      }
++      buf->DidWrite(ciphertext_len);
++      remaining = remaining.subspan(count);
++    }
+   }
+ 
+   // Now that we've made progress on the connection, uncork KeyUpdate
+--- a/ssl/ssl_buffer.cc
++++ b/ssl/ssl_buffer.cc
+@@ -33,6 +33,32 @@
+ static OPENSSL_INLINE size_t compute_buffer_offset(size_t header_len,
+                                                    uint8_t *buffer) {
+   return (0 - header_len - (uintptr_t)buffer) & (SSL3_ALIGN_PAYLOAD - 1);
++}
++
++// Cache allocation only. SSLBuffer still resets all record state after a
++// successful flush. A would-block result leaves both bytes and ownership in
++// the live connection so the retry cannot read storage used by another session.
++struct TLSWriteSpare {
++  uint8_t *data = nullptr;
++  size_t alloc_size = 0;
++  ~TLSWriteSpare() { free(data); }
++};
++
++static thread_local TLSWriteSpare tls_write_spare;
++
++static bool tls_write_spare_size(size_t n) {
++  return n >= 16384 && n <= 68 * 1024;
++}
++
++void SSLBuffer::ReleaseTLSWriteCap() {
++  if (empty() && buf_allocated_ && tls_write_spare_size(buf_size_) &&
++      buf_size_ > tls_write_spare.alloc_size) {
++    free(tls_write_spare.data);
++    tls_write_spare.data = buf_;
++    tls_write_spare.alloc_size = buf_size_;
++    buf_allocated_ = false;
++  }
++  Clear();
+ }
+ 
+ void SSLBuffer::Clear() {
+@@ -51,6 +77,14 @@
+ }
+ 
+ bool SSLBuffer::EnsureCap(size_t header_len, size_t new_cap) {
++  return EnsureCapInternal(header_len, new_cap, false);
++}
++
++bool SSLBuffer::EnsureTLSWriteCap(size_t header_len, size_t new_cap) {
++  return EnsureCapInternal(header_len, new_cap, true);
++}
++
++bool SSLBuffer::EnsureCapInternal(size_t header_len, size_t new_cap, bool tls_write) {
+   if (new_cap > SSLBUFFER_MAX_CAPACITY) {
+     OPENSSL_PUT_ERROR(SSL, ERR_R_INTERNAL_ERROR);
+     return false;
+@@ -63,24 +97,33 @@
+   uint8_t *new_buf;
+   bool new_buf_allocated;
+   size_t new_offset;
++  size_t new_buf_size;
+   if (new_cap <= sizeof(inline_buf_)) {
+     // This function is called twice per TLS record, first for the five-byte
+     // header. To avoid allocating twice, use an inline buffer for short inputs.
+     new_buf = inline_buf_;
+     new_buf_allocated = false;
+     new_offset = 0;
+-    buf_size_ = sizeof(inline_buf_);
++    new_buf_size = sizeof(inline_buf_);
+   } else {
+     // Add up to |SSL3_ALIGN_PAYLOAD| - 1 bytes of slack for alignment.
+     //
+     // Since this buffer gets allocated quite frequently and doesn't contain any
+     // sensitive data, we allocate with malloc rather than |OPENSSL_malloc| and
+     // avoid zeroing on free.
+-    buf_size_ = compute_buffer_size(new_cap);
+-    new_buf = (uint8_t *)malloc(buf_size_);
+-    if (new_buf == NULL) {
+-      OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
+-      return false;
++    new_buf_size = compute_buffer_size(new_cap);
++    if (tls_write && tls_write_spare_size(new_buf_size) &&
++        tls_write_spare.alloc_size >= new_buf_size) {
++      new_buf = tls_write_spare.data;
++      new_buf_size = tls_write_spare.alloc_size;
++      tls_write_spare.data = nullptr;
++      tls_write_spare.alloc_size = 0;
++    } else {
++      new_buf = static_cast<uint8_t *>(malloc(new_buf_size));
++      if (new_buf == nullptr) {
++        OPENSSL_PUT_ERROR(SSL, ERR_R_MALLOC_FAILURE);
++        return false;
++      }
+     }
+     new_buf_allocated = true;
+     // Offset the buffer such that the record body is aligned.
+@@ -97,6 +140,7 @@
+ 
+   buf_ = new_buf;
+   buf_allocated_ = new_buf_allocated;
++  buf_size_ = new_buf_size;
+   header_len_ = header_len;
+   offset_ = new_offset;
+   buf_cap_ = cap_ = new_cap;
+@@ -691,7 +735,11 @@
+     }
+     buf->Consume(static_cast<size_t>(ret));
+   }
+-  buf->Clear();
++  if (!SSL_in_init(ssl) && ssl_protocol_version(ssl) == TLS1_3_VERSION) {
++    buf->ReleaseTLSWriteCap();
++  } else {
++    buf->Clear();
++  }
+   return 1;
+ }
+ 
+--- a/crypto/bio/socket.c
++++ b/crypto/bio/socket.c
+@@ -5,6 +5,7 @@
+ 
+ #if !defined(OPENSSL_NO_SOCK)
+ 
++#include <errno.h>
+ #include <fcntl.h>
+ #include <string.h>
+ 
+@@ -41,7 +42,13 @@
+     return 0;
+   }
+ 
++#if defined(__linux__)
++  // Linux read/write report socket failures directly through errno. Reading
++  // SO_ERROR first adds a syscall and consumes a pending asynchronous error.
++  errno = 0;
++#else
+   bio_clear_socket_error(b->num);
++#endif
+ #if defined(OPENSSL_WINDOWS)
+   int ret = recv(b->num, out, outl, 0);
+ #else
+@@ -57,7 +64,13 @@
+ }
+ 
+ static int sock_write(BIO *b, const char *in, int inl) {
++#if defined(__linux__)
++  // Linux read/write report socket failures directly through errno. Reading
++  // SO_ERROR first adds a syscall and consumes a pending asynchronous error.
++  errno = 0;
++#else
+   bio_clear_socket_error(b->num);
++#endif
+ #if defined(OPENSSL_WINDOWS)
+   int ret = send(b->num, in, inl, 0);
+ #else

@@ -1,0 +1,5 @@
+FROM caddy-se-bench:b65fd7675e86
+ENV GLIBC_TUNABLES=glibc.malloc.mmap_threshold=262144:glibc.malloc.trim_threshold=262144
+COPY --chmod=0555 caddy-worker /caddy-worker
+COPY --chmod=0555 caddy /caddy
+ENTRYPOINT ["/caddy"]

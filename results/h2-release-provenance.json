@@ -1,0 +1,71 @@
+{
+  "platform": "linux/amd64",
+  "tag": "h2-32k",
+  "assets": {
+    "caddy-worker": {
+      "sha256": "2daa527bc7cf3f30dfb91c6f4b2c78cdc771aeb60bb92b59f15b8af6150493ca",
+      "measurement_sha256": "7c22a08d08dde9a6c081ca87254726c1691dad3bb47ca2365948803c44bed291",
+      "bytes": 14961200,
+      "redacted_path_prefixes": 1989
+    },
+    "caddy": {
+      "sha256": "c3b21b49d94a298006cd4e1be7743d25d6ef0552ded35b276c3945e8229ea20b",
+      "measurement_sha256": "c3b21b49d94a298006cd4e1be7743d25d6ef0552ded35b276c3945e8229ea20b",
+      "bytes": 30232,
+      "redacted_path_prefixes": 0
+    },
+    "h2-origin": {
+      "sha256": "11d4bbb6c4a1b6c7bcae9c3072d8b6e3ec8404973554cc08fd40099996c4ae01",
+      "measurement_sha256": "11d4bbb6c4a1b6c7bcae9c3072d8b6e3ec8404973554cc08fd40099996c4ae01",
+      "bytes": 8582461,
+      "redacted_path_prefixes": 0
+    },
+    "caddy-se-worker": {
+      "sha256": "ef6dd17ecbeafd10715bf1c5f352a220a147d6ed3d7fe19852d0b0278f6bd133",
+      "measurement_sha256": "b65fd7675e860f629876a78a891c15e65ade9aece3986b5b8d24f883cde1007d",
+      "bytes": 14026480,
+      "redacted_path_prefixes": 1
+    },
+    "https-load": {
+      "sha256": "e3230bdad80a842a09b0b34e530c8b5024da989ce783e8c6e2539042947bffc0",
+      "measurement_sha256": "c8c17ff538941d78f7a5b465c08ac7bdc841cbd6594c64f6b824f4dd4aa78a77",
+      "bytes": 28846104,
+      "redacted_path_prefixes": 1
+    },
+    "origin-transport": {
+      "sha256": "33e968cfb81f2d1c9e5d6561df66593df68bc51b84668a151b724ab44838d38a",
+      "measurement_sha256": "33e968cfb81f2d1c9e5d6561df66593df68bc51b84668a151b724ab44838d38a",
+      "bytes": 10624183,
+      "redacted_path_prefixes": 0
+    }
+  },
+  "series": {
+    "http2": {
+      "sha256": "4a922fd91ca4fcc6a0d52c61ee94222c0626853dcaf65863893be88438927fd3",
+      "measurement_sha256": "71ef4f9f849d1bef59b33f5dfe45b87a71f684cd394a5eac4e63af15587ccc7e"
+    },
+    "http2-repeat": {
+      "sha256": "e4811b648dbffc1adc74818faf69056afa55369f01edb495fe6739a8eba861e0",
+      "measurement_sha256": "d8ee2cd1f2e1dee7f8702c252d91b464e15a830effb4e982d3f3f75ee6ff098d"
+    },
+    "grpc": {
+      "sha256": "d6faca89575a3fb3b628a247a6981d7efb63af2706d59c11587f6d7cedb1e5b0",
+      "measurement_sha256": "1bf27ba7027ba10df1363c357a995f054e463d4cc5e9b5052b3847c68c1d890b"
+    }
+  },
+  "measured_image_id": "sha256:cee93a9efade99781127202a90c2647bbdc2d4473c91f139fd683ff5d4f08c39",
+  "nginx_image": "nginx@sha256:5cb45c65713151f856f6b64f6a9b6a96b74d6a10709a7aa18919a444fd00bffa",
+  "xray": {
+    "tag": "v26.6.27",
+    "url": "https://github.com/XTLS/Xray-core/releases/download/v26.6.27/Xray-linux-64.zip",
+    "archive_sha256": "b3e5902d06d6282fe53cfa2fc426058b9aeaa429b2c812e20887cd47f26d08bf",
+    "binary_sha256": "8ef87ac07f95617e094b8e9302ea3e0c2d0edaa7045d57b455fdee28b3c9e41e"
+  },
+  "base": {
+    "tag": "caddy-se-bench:b65fd7675e86",
+    "url": "https://github.com/Equinox-e/Caddy-SE/releases/download/r1811/caddy-se-r1811-image-linux-amd64.tar.gz",
+    "sha256": "887e849fb6f1208cf8a2d5a4b7652faf56dac3aff51c52e0a3bde100e81078ae",
+    "config_id": "sha256:0418859b9d426de424100549b1c36e4195f97ea5349a48623afbb488295d4d4d",
+    "manifest_id": "sha256:2b5b40d8725a66ee751fafe4485678846608da95fa4cfd9e8a67f20e7b4a80bb"
+  }
+}

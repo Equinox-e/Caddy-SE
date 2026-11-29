@@ -4,6 +4,12 @@ Caddy SE is an experimental Caddy build with a native Linux HTTP/1.1 TLS reverse
 
 [Linux release](https://github.com/Equinox-e/Caddy-SE/releases/tag/r1811) · [Run the benchmark](#run-on-your-server) · [HTTP methods and results](docs/HTTP.md) · [VPN comparison](docs/VPN.md) · [Build from source](docs/BUILD.md)
 
+## HTTP/2 and stock Xray
+
+The [h2-32k release](https://github.com/Equinox-e/Caddy-SE/releases/tag/h2-32k) adds a native TLS 1.3 relay to an h2c backend. It passed 12 paired runs against nginx on HTTP/2 at 400 and 500 requests/s and VLESS/gRPC at 100 and 200 exchanges/s with stock Xray 26.6.27. Measured CPU was 30.2–54.9% lower and peak memory 24.4–69.4% lower at matched traffic. p99 was lower in every pair.
+
+[HTTP/2 and gRPC results, charts and reproduction](docs/HTTP2.md) · [Full tables](docs/http2/table.md)
+
 ## Caddy SE vs nginx
 
 R1811 used **26.8–42.2% less CPU** and **25.9–46.3% less peak cgroup memory** across six paired HTTP comparisons. Its p99 was lower in every pair. Delivered traffic differed by at most **0.011%**. An independent repeat at 100 requests/s passed in both execution orders.
