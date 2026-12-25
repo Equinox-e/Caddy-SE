@@ -1,0 +1,85 @@
+--- a/h2/src/codec/framed_write.rs
++++ b/h2/src/codec/framed_write.rs
+@@ -9,7 +9,7 @@
+ use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
+ use tokio_util::io::poll_write_buf;
+
+-use std::io::{self, Cursor};
++use std::io::{self, Cursor, IoSlice};
+
+ // A macro to get around a method needing to borrow &mut self
+ macro_rules! limited_write_buf {
+@@ -144,16 +144,19 @@
+                 let n = match self.encoder.next {
+                     Some(Next::Data(ref mut frame)) => {
+                         tracing::trace!(queued_data_frame = true);
+-                        let mut buf = (&mut self.encoder.buf).chain(frame.payload_mut());
+-                        ready!(poll_write_buf(Pin::new(&mut self.inner), cx, &mut buf))?
++                        ready!(poll_frame_data(
++                            &mut self.inner,
++                            cx,
++                            &mut self.encoder.buf,
++                            frame.payload_mut(),
++                        ))?
+                     }
+                     _ => {
+                         tracing::trace!(queued_data_frame = false);
+-                        ready!(poll_write_buf(
+-                            Pin::new(&mut self.inner),
+-                            cx,
+-                            &mut self.encoder.buf
+-                        ))?
++                        let written = ready!(Pin::new(&mut self.inner)
++                            .poll_write(cx, self.encoder.buf.chunk()))?;
++                        self.encoder.buf.advance(written);
++                        written
+                     }
+                 };
+                 if n == 0 {
+@@ -184,6 +187,35 @@
+         }
+         Pin::new(&mut self.inner).poll_shutdown(cx)
+     }
++}
++
++fn poll_frame_data<T, B>(
++    io: &mut T,
++    cx: &mut Context<'_>,
++    header: &mut Cursor<BytesMut>,
++    data: &mut B,
++) -> Poll<io::Result<usize>>
++where
++    T: AsyncWrite + Unpin,
++    B: Buf,
++{
++    if !header.has_remaining() {
++        let written = ready!(Pin::new(io).poll_write(cx, data.chunk()))?;
++        data.advance(written);
++        return Poll::Ready(Ok(written));
++    }
++    if io.is_write_vectored() && data.chunk().len() == data.remaining() {
++        let headers_len = header.remaining();
++        let slices = [IoSlice::new(header.chunk()), IoSlice::new(data.chunk())];
++        let written = ready!(Pin::new(io).poll_write_vectored(cx, &slices))?;
++        let headers_written = written.min(headers_len);
++        header.advance(headers_written);
++        data.advance(written - headers_written);
++        return Poll::Ready(Ok(written));
++    }
++
++    // Retain the generic writer for fragmented and non-vectored transports.
++    poll_write_buf(Pin::new(io), cx, &mut header.chain(data))
+ }
+
+ #[must_use]
+@@ -243,7 +275,9 @@
+                     // Encode the frame head to the buffer
+                     head.encode(len, self.buf.get_mut());
+
+-                    if self.buf.get_ref().remaining() < self.chain_threshold {
++                    if self.chain_threshold != CHAIN_THRESHOLD
++                        && self.buf.get_ref().remaining() < self.chain_threshold
++                    {
+                         let extra_bytes = self.chain_threshold - self.buf.remaining();
+                         self.buf.get_mut().put(v.payload_mut().take(extra_bytes));
+                     }

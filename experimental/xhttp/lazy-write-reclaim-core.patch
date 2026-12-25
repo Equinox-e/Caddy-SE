@@ -1,0 +1,87 @@
+--- a/h2/src/proto/streams/prioritize.rs
++++ b/h2/src/proto/streams/prioritize.rs
+@@ -590,20 +590,21 @@
+ 
+         // First check if there are any data chunks to take back
+         if let Some(frame) = dst.take_last_data_frame() {
+-            self.reclaim_frame_inner(buffer, store, frame)
++            self.reclaim_frame_inner(store, frame, || buffer)
+         } else {
+             false
+         }
+     }
+ 
+-    fn reclaim_frame_inner<B>(
+-        &mut self,
+-        buffer: &mut Buffer<Frame<B>>,
++    pub(crate) fn reclaim_frame_inner<B, Q>(
++        &mut self,
+         store: &mut Store,
+         frame: frame::Data<Prioritized<B>>,
++        write_queue: impl FnOnce() -> Q,
+     ) -> bool
+     where
+         B: Buf,
++        Q: std::ops::DerefMut<Target = Buffer<Frame<B>>>,
+     {
+         tracing::trace!(
+             ?frame,
+@@ -638,7 +639,7 @@
+                 frame.set_end_stream(true);
+             }
+ 
+-            self.push_back_frame(frame.into(), buffer, &mut stream);
++            self.push_back_frame(frame.into(), &mut *write_queue(), &mut stream);
+ 
+             return true;
+         }
+--- a/h2/src/proto/streams/send.rs
++++ b/h2/src/proto/streams/send.rs
+@@ -368,6 +368,19 @@
+         B: Buf,
+     {
+         self.prioritize.reclaim_written_frame(buffer, store, dst)
++    }
++
++    pub(crate) fn reclaim_written_with_queue<B, Q>(
++        &mut self,
++        store: &mut Store,
++        frame: frame::Data<Prioritized<B>>,
++        write_queue: impl FnOnce() -> Q,
++    ) -> bool
++    where
++        B: Buf,
++        Q: std::ops::DerefMut<Target = Buffer<Frame<B>>>,
++    {
++        self.prioritize.reclaim_frame_inner(store, frame, write_queue)
+     }
+ 
+     /// Request capacity to send data
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -222,7 +222,24 @@
+             // stream-state or send-buffer mutexes.
+             ready!(dst.flush(cx))?;
+ 
+-            let reclaimed = {
++            static LAZY_RECLAIM: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++                std::env::var_os("CADDY_SE_EXPERIMENT_H2_LAZY_WRITE_RECLAIM").is_some_and(|mode| mode == "1")
++            });
++            let reclaimed = if !P::r#dyn().is_server() && *LAZY_RECLAIM {
++                // Control-only flushes have no DATA state to reclaim.
++                let Some(frame) = dst.take_last_data_frame() else {
++                    return Poll::Ready(Ok(()));
++                };
++                let mut me = self.inner.lock().unwrap();
++                let me = &mut *me;
++                // Keep the stream lock while clearing in-flight state. Acquire
++                // the queue lock only if an unsent fragment must be reinserted.
++                me.actions.send.reclaim_written_with_queue(
++                    &mut me.store,
++                    frame,
++                    || self.send_buffer.inner.lock().unwrap(),
++                )
++            } else {
+                 let mut me = self.inner.lock().unwrap();
+                 me.reclaim_written_frame(&self.send_buffer, dst)
+             };

@@ -1,0 +1,131 @@
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -1326,8 +1326,38 @@
+                 .send_headers(frame, send_buffer, stream, counts, &mut actions.task)
+         })
+     }
+
++    pub fn send_complete_response(
++        &mut self,
++        mut response: Response<()>,
++        data: Option<B>,
++    ) -> Result<(), UserError>
++    where
++        B: Buf,
++    {
++        if data.as_ref().is_some_and(|data| data.remaining() > 16 * 1024) {
++            return Err(UserError::PayloadTooBig);
++        }
++        response.extensions_mut().clear();
++        let mut me = self.opaque.inner.lock().unwrap();
++        let me = &mut *me;
++        let stream = me.store.resolve(self.opaque.key);
++        let mut send_buffer = self.send_buffer.inner.lock().unwrap();
++        let actions = &mut me.actions;
++
++        me.counts.transition(stream, |counts, stream| {
++            let headers = server::Peer::convert_send_message(stream.id, response, data.is_none());
++            actions.send.send_headers(headers, &mut send_buffer, stream, counts, &mut actions.task)?;
++            if let Some(data) = data {
++                let mut frame = frame::Data::new(stream.id, data);
++                frame.set_end_stream(true);
++                actions.send.send_data(frame, &mut send_buffer, stream, counts, &mut actions.task)?;
++            }
++            Ok(())
++        })
++    }
++
+     pub fn send_push_promise(
+         &mut self,
+         mut request: Request<()>,
+     ) -> Result<StreamRef<B>, UserError> {
+--- a/h2/src/server.rs
++++ b/h2/src/server.rs
+@@ -1278,8 +1278,18 @@
+             .map(|_| SendStream::new(self.inner.clone()))
+             .map_err(Into::into)
+     }
+
++    /// Queue final response HEADERS and optional DATA in one operation.
++    #[doc(hidden)]
++    pub fn send_complete_response(
++        &mut self,
++        response: Response<()>,
++        data: Option<B>,
++    ) -> Result<(), crate::Error> {
++        self.inner.send_complete_response(response, data).map_err(Into::into)
++    }
++
+     /// Push a request and response to the client
+     ///
+     /// On success, a [`SendResponse`] instance is returned.
+     ///
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -1,6 +1,7 @@
+ use super::{Body, BoxError, Router, packet_upload, relay_request};
+-use crate::direct::{CONNECTION_WINDOW, Downstream, forward_body_from};
+-use http_body::Body as _;
++use crate::direct::{CONNECTION_WINDOW, Downstream, PACKET_FRAME_LIMIT, forward_body_from};
++use http_body::{Body as _, Frame};
++use std::future::poll_fn;
+ use std::io::{self, IoSlice};
+ use std::pin::Pin;
+ use std::sync::Arc;
+@@ -107,13 +108,27 @@
+     mut sender: h2::server::SendResponse<bytes::Bytes>,
+     flush_after_data: Option<&AtomicBool>,
+ ) -> Result<(), BoxError> {
+-    let (head, body) = response.into_parts();
+-    let end = body.is_end_stream();
+-    let stream = sender.send_response(http::Response::from_parts(head, ()), end)?;
+-    if !end {
+-        forward_body_from(body, stream, None, || mark_data_queued(flush_after_data)).await?;
+-    }
+-    Ok(())
++    let (head, mut body) = response.into_parts();
++    let response = http::Response::from_parts(head, ());
++    if body.is_end_stream() {
++        return sender.send_complete_response(response, None).map_err(Into::into);
++    }
++
++    // A pending body must not delay HEADERS or a streaming response.
++    let first = poll_fn(|cx| Poll::Ready(Pin::new(&mut body).poll_frame(cx))).await;
++    let first = match first {
++        Poll::Ready(Some(Ok(frame))) if body.is_end_stream() => match frame.into_data() {
++            Ok(data) if data.len() <= PACKET_FRAME_LIMIT => {
++                return sender.send_complete_response(response, Some(data)).map_err(Into::into);
++            }
++            Ok(data) => Some(Ok(Frame::data(data))),
++            Err(frame) => Some(Ok(frame)),
++        },
++        Poll::Ready(frame) => frame,
++        Poll::Pending => None,
++    };
++    let stream = sender.send_response(response, false)?;
++    forward_body_from(body, stream, first, || mark_data_queued(flush_after_data)).await
+ }
+ 
+ fn mark_data_queued(flush_after_data: Option<&AtomicBool>) {
+--- a/h2/src/proto/streams/recv.rs
++++ b/h2/src/proto/streams/recv.rs
+@@ -779,12 +779,15 @@
+             // cannot fail, we JUST added more in_flight data above.
+             debug_assert!(_res.is_ok());
+         }
+
+-        // An empty DATA frame without END_STREAM has no effect on the HTTP
+-        // message. Padding has already been accounted for and released above,
+-        // so there is no event to pass to the user.
+-        if frame.payload().is_empty() && !frame.is_end_stream() {
++        // Empty DATA carries no body bytes. The receive state already records
++        // END_STREAM, and padding has already been released above.
++        if frame.payload().is_empty() {
++            if frame.is_end_stream() {
++                stream.notify_recv();
++                return Ok(DataFrameAccounting::Charge);
++            }
+             return Ok(if std::mem::take(&mut stream.allow_empty_data) {
+                 DataFrameAccounting::UseEmptyDataAllowance
+             } else {
+                 DataFrameAccounting::Charge

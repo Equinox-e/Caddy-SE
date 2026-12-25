@@ -1,0 +1,49 @@
+--- a/h2/src/share.rs
++++ b/h2/src/share.rs
+@@ -518,14 +518,30 @@
+ }
+ 
+ impl DataSignal {
+-    pub(crate) fn mark(&self) -> bool {
+-        if self.active_responses.is_some_and(|active| active.load(Ordering::Acquire) < 2)
+-            && !self.mixed_response.as_ref().is_some_and(|mixed| mixed.load(Ordering::Acquire))
+-        {
++    pub(crate) fn mark(&self, priority_eligible: bool) -> bool {
++        let priority = self.active_responses.is_none_or(|active| active.load(Ordering::Acquire) >= 2);
++        if !priority && !self.mixed_response.as_ref().is_some_and(|mixed| mixed.load(Ordering::Acquire)) {
+             return false;
+         }
+         self.ready.store(true, Ordering::Release);
+-        true
++        if priority {
++            return true;
++        }
++
++        // A mixed response may use the readiness hint without jumping
++        // ahead of other streams in the executor's queue.
++        static NORMAL_WAKE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++            std::env::var_os("CADDY_SE_EXPERIMENT_XHTTP_MIXED_NORMAL_WAKE")
++                .is_some_and(|mode| mode == "1")
++        });
++        let normal_wake = *NORMAL_WAKE;
++        if normal_wake && priority_eligible {
++            static REPORTED: AtomicBool = AtomicBool::new(false);
++            if !REPORTED.load(Ordering::Relaxed) && !REPORTED.swap(true, Ordering::Relaxed) {
++                eprintln!("used a normal queued wake for one mixed XHTTP response");
++            }
++        }
++        !normal_wake
+     }
+ }
+ 
+--- a/h2/src/proto/streams/recv.rs
++++ b/h2/src/proto/streams/recv.rs
+@@ -829,7 +829,7 @@
+             std::env::var_os("CADDY_SE_EXPERIMENT_TAGGED_RESPONSE_PRIORITY")
+                 .is_some_and(|mode| mode == "1")
+         });
+-        let tagged = payload_size != 0 && stream.data_ready.as_ref().is_some_and(|signal| signal.mark());
++        let tagged = payload_size != 0 && stream.data_ready.as_ref().is_some_and(|signal| signal.mark(payload_size >= 1024));
+         if payload_size >= 1024 && tagged && *TAGGED_PRIORITY {
+             stream.notify_response();
+         } else {

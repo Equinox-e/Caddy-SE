@@ -1,0 +1,34 @@
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -289,6 +289,8 @@
+     let mut write_only_last_poll = false;
+     let mut full_poll_armed = false;
+     let download_slot = matches!(scheduling, StreamScheduling::XhttpDuplexPacketDownload);
++    let dedicated_download = download_slot && std::env::var_os("CADDY_SE_EXPERIMENT_XHTTP_DEDICATED_GET")
++        .is_some_and(|mode| mode == "1");
+     let packet_slot = download_slot || matches!(scheduling, StreamScheduling::XhttpDuplexPacket);
+     let flush_after_data = (packet_slot || matches!(scheduling, StreamScheduling::XhttpDuplexFlush))
+         .then(|| Arc::new(AtomicBool::new(false)));
+@@ -433,7 +435,8 @@
+         let first_free = first.is_none() && packet.is_none() && download_idle;
+         let in_duplex = first.is_some() && matches!(order, InlineOrder::ConnectionFirst);
+         let packet_free = in_duplex && packet_slot && packet.is_none();
+-        let download_free = in_duplex && download_slot && packet.is_some() && download_idle;
++        let download_free = in_duplex && download_slot && download_idle
++            && (dedicated_download || packet.is_some());
+         let inline = if first_free || packet_free || download_free {
+             scheduling.inline_order(&router, &request)
+         } else {
+@@ -470,6 +473,12 @@
+             }
+             Some(InlineOrder::PacketFirst) if packet_free => packet.set(Some(stream)),
+             _ if inline_download => {
++                if dedicated_download && packet.is_none() {
++                    static REPORTED: AtomicBool = AtomicBool::new(false);
++                    if !REPORTED.load(Ordering::Relaxed) && !REPORTED.swap(true, Ordering::Relaxed) {
++                        eprintln!("parked XHTTP GET in its own slot without a pending packet");
++                    }
++                }
+                 let slot = download.get_or_insert_with(|| Box::pin(None));
+                 slot.set(Some(stream));
+             }

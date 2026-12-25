@@ -1,0 +1,16 @@
+--- a/h2/src/codec/framed_read.rs
++++ b/h2/src/codec/framed_read.rs
+@@ -439,6 +439,13 @@
+         let _e = span.enter();
+         loop {
+             tracing::trace!("poll");
++            let buffer = self.inner.read_buffer_mut();
++            if buffer.is_empty() {
++                // Rewind empty storage when it can hold a full DATA frame.
++                // Shared payload slices retain their bytes. Do not allocate
++                // when the old storage cannot be reclaimed.
++                let _ = buffer.try_reclaim(frame::DEFAULT_MAX_FRAME_SIZE as usize + frame::HEADER_LEN);
++            }
+             let bytes = match ready!(Pin::new(&mut self.inner).poll_next(cx)) {
+                 Some(Ok(bytes)) => bytes,
+                 Some(Err(e)) => return Poll::Ready(Some(Err(map_err(e)))),

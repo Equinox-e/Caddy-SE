@@ -1,0 +1,397 @@
+--- a/h2/src/proto/streams/recv.rs
++++ b/h2/src/proto/streams/recv.rs
+@@ -463,6 +463,24 @@
+             if let Some(task) = task.take() {
+                 task.wake();
+             }
++        }
++    }
++
++    pub fn promote_stream_window(&mut self, stream: &mut store::Ptr, task: &mut Option<Waker>) {
++        if self.init_window_sz != DEFAULT_INITIAL_WINDOW_SIZE || !stream.state.is_recv_streaming() {
++            return;
++        }
++        // Available plus in-flight bytes is the target. Check it so a duplicate
++        // call cannot add credit again, even while an update is still queued.
++        let target = stream.recv_flow.available().as_size() + stream.in_flight_recv_data;
++        if target != DEFAULT_INITIAL_WINDOW_SIZE {
++            return;
++        }
++        let increment = 128 * 1024 - DEFAULT_INITIAL_WINDOW_SIZE;
++        stream.recv_flow.assign_capacity(increment).expect("bounded receive window");
++        self.pending_window_updates.push(stream);
++        if let Some(task) = task.take() {
++            task.wake();
+         }
+     }
+ 
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -1588,6 +1588,19 @@
+             .release_capacity(capacity, &mut stream, &mut me.actions.task)
+     }
+ 
++    pub fn batch_window_updates(&mut self) {
++        let mut me = self.inner.lock().unwrap();
++        let mut stream = me.store.resolve(self.key);
++        stream.recv_flow.batch_window_updates();
++    }
++
++    pub fn promote_stream_window(&mut self) {
++        let mut me = self.inner.lock().unwrap();
++        let me = &mut *me;
++        let mut stream = me.store.resolve(self.key);
++        me.actions.recv.promote_stream_window(&mut stream, &mut me.actions.task);
++    }
++
+     /// Clear the receive queue and set the status to no longer receive data frames.
+     pub(crate) fn clear_recv_buffer(&mut self) {
+         let mut me = self.inner.lock().unwrap();
+--- a/h2/src/share.rs
++++ b/h2/src/share.rs
+@@ -450,6 +450,19 @@
+         &mut self.inner
+     }
+ 
++    /// Delay updates while this receive stream still has enough peer credit.
++    #[doc(hidden)]
++    pub fn batch_window_updates(&mut self) {
++        self.inner.inner.batch_window_updates();
++    }
++
++    /// Increase a default-sized, active receive stream to 128 KiB.
++    /// Repeated calls and calls on closed streams have no effect.
++    #[doc(hidden)]
++    pub fn promote_stream_window(&mut self) {
++        self.inner.inner.promote_stream_window();
++    }
++
+     /// Returns the stream ID of this stream.
+     ///
+     /// # Panics
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -25,6 +25,7 @@
+     address: SocketAddrV4,
+     cached: Mutex<Cached>,
+     eager_upload: bool,
++    promote_receive_window: bool,
+ }
+ 
+ #[derive(Default)]
+@@ -95,7 +96,9 @@
+ 
+ impl DirectH2 {
+     pub fn new(address: SocketAddrV4, eager_upload: bool) -> Self {
+-        Self { address, cached: Mutex::new(Cached::default()), eager_upload }
++        let promote_receive_window = eager_upload && std::env::var("CADDY_SE_EXPERIMENT_STREAM_WINDOW")
++            .is_ok_and(|value| value == "1");
++        Self { address, cached: Mutex::new(Cached::default()), eager_upload, promote_receive_window }
+     }
+ 
+     async fn connect_if_needed(&self) -> Result<(u64, Peer), BoxError> {
+@@ -140,6 +143,7 @@
+         &self,
+         request: Request<Body>,
+         coalesce_packet: bool,
++        long_xhttp_post: bool,
+         deferred_upload: Option<&mut Option<UploadFuture>>,
+     ) -> Result<Response<Body>, BoxError> {
+         let (parts, mut inbound) = request.into_parts();
+@@ -166,7 +170,7 @@
+             }
+         }));
+         let mut response = std::pin::pin!(response);
+-        let (response, upload) = tokio::select! {
++        let (mut response, upload) = tokio::select! {
+             biased;
+             result = &mut response => {
+                 let response = result?;
+@@ -183,6 +187,9 @@
+                 (response.await?, None)
+             }
+         };
++        if self.promote_receive_window && long_xhttp_post {
++            response.body_mut().promote_stream_window();
++        }
+         Ok(response.map(|body| Body::Direct(Downstream::new(body, upload))))
+     }
+ }
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -106,11 +106,12 @@
+         &self,
+         request: Request<Body>,
+         coalesce_packet: bool,
++        long_xhttp_post: bool,
+         deferred_upload: Option<&mut Option<UploadFuture>>,
+     ) -> Result<Response<Body>, BoxError> {
+         match self {
+             Self::Legacy(client) => Ok(client.request(request).await?.map(Body::Incoming)),
+-            Self::Direct(client) => client.request(request, coalesce_packet, deferred_upload).await,
++            Self::Direct(client) => client.request(request, coalesce_packet, long_xhttp_post, deferred_upload).await,
+         }
+     }
+ }
+@@ -156,7 +157,7 @@
+     #[tokio::test(flavor = "current_thread")]
+     async fn direct_backend_can_reply_while_the_upload_is_open() {
+         use front::StreamScheduling::{
+-            First, PacketUp, Separate, XhttpDuplex, XhttpDuplexFlush, XhttpDuplexPacket, XhttpPackets,
++            First, PacketUp, Separate, XhttpDuplex, XhttpDuplexFlush, XhttpDuplexPacket, XhttpDuplexPacketDownload, XhttpPackets,
+         };
+         check_duplex(false, Separate, false, false, false).await;
+         check_duplex(true, Separate, false, false, false).await;
+@@ -169,11 +170,74 @@
+         check_duplex(true, XhttpDuplexFlush, false, true, true).await;
+         check_duplex(true, XhttpDuplexFlush, true, true, true).await;
+         check_duplex(true, XhttpDuplexPacket, false, true, true).await;
++        check_duplex(true, XhttpDuplexPacketDownload, false, true, true).await;
+         check_duplex(true, Separate, false, true, false).await;
+         check_duplex(true, First, false, true, false).await;
+         check_duplex(true, XhttpPackets, false, true, true).await;
+         check_duplex(true, XhttpPackets, true, true, true).await;
+     }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn receive_window_promotion_leaves_the_other_stream_unchanged() {
++        const STANDARD: usize = 65_535;
++        const LARGER: usize = 128 * 1024;
++        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let (tx, rx) = tokio::sync::oneshot::channel();
++        tokio::spawn(async move {
++            let (socket, _) = listener.accept().await.unwrap();
++            let mut server = h2::server::handshake(socket).await.unwrap();
++            let (_, mut first) = server.accept().await.unwrap().unwrap();
++            let first = first.send_response(Response::new(()), false).unwrap();
++            let (_, mut second) = server.accept().await.unwrap().unwrap();
++            let second = second.send_response(Response::new(()), false).unwrap();
++            tx.send([first, second]).unwrap();
++            while server.accept().await.is_some() {}
++        });
++        tokio::time::timeout(Duration::from_secs(3), async {
++            let socket = TcpStream::connect(addr).await.unwrap();
++            let (client, connection) = h2::client::Builder::new()
++                .initial_connection_window_size(direct::CONNECTION_WINDOW)
++                .handshake(socket).await.unwrap();
++            tokio::spawn(async move { connection.await.unwrap(); });
++            let mut client: h2::client::SendRequest<Bytes> = client.ready().await.unwrap();
++            let request = || Request::get("http://vpn.invalid/transport.js/").body(()).unwrap();
++            let (first, _) = client.send_request(request(), true).unwrap();
++            let mut client = client.ready().await.unwrap();
++            let (second, _) = client.send_request(request(), true).unwrap();
++            let mut first = first.await.unwrap().into_body();
++            let mut second = second.await.unwrap().into_body();
++            first.promote_stream_window();
++            first.promote_stream_window();
++            assert_eq!(first.flow_control().available_capacity(), LARGER as isize);
++            assert_eq!(second.flow_control().available_capacity(), STANDARD as isize);
++
++            let [mut large_sender, mut standard_sender] = rx.await.unwrap();
++            large_sender.reserve_capacity(LARGER);
++            while large_sender.capacity() < LARGER {
++                std::future::poll_fn(|cx| large_sender.poll_capacity(cx)).await.unwrap().unwrap();
++            }
++            standard_sender.reserve_capacity(LARGER);
++            while standard_sender.capacity() < STANDARD {
++                std::future::poll_fn(|cx| standard_sender.poll_capacity(cx)).await.unwrap().unwrap();
++            }
++            assert_eq!(standard_sender.capacity(), STANDARD);
++
++            large_sender.send_data(Bytes::from(vec![0x5a; LARGER]), true).unwrap();
++            standard_sender.send_data(Bytes::from(vec![0xa5; STANDARD]), true).unwrap();
++            for (body, required, value) in [(&mut first, LARGER, 0x5a), (&mut second, STANDARD, 0xa5)] {
++                let mut count = 0;
++                while let Some(chunk) = body.data().await {
++                    let chunk = chunk.unwrap();
++                    assert!(chunk.iter().all(|&byte| byte == value));
++                    count += chunk.len();
++                    body.flow_control().release_capacity(chunk.len()).unwrap();
++                }
++                assert_eq!(count, required);
++            }
++        }).await.unwrap();
++    }
++
+ 
+     async fn check_duplex(
+         direct_front: bool,
+@@ -185,13 +249,27 @@
+         use hyper::server::conn::http2;
+         use std::net::SocketAddr;
+ 
++        let hold_download = Arc::new(tokio::sync::Notify::new());
++        let release_download = hold_download.clone();
+         let origin = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+         let SocketAddr::V4(origin_addr) = origin.local_addr().unwrap() else { unreachable!() };
+         tokio::spawn(async move {
+             let (socket, _) = origin.accept().await.unwrap();
+             let mut origin = h2::server::handshake(socket).await.unwrap();
+             while let Some(Ok((request, mut respond))) = origin.accept().await {
++                let hold_download = hold_download.clone();
+                 tokio::spawn(async move {
++                    if request.method() == Method::GET {
++                        assert!(request.body().is_end_stream());
++                        let mut body = respond.send_response(Response::new(()), false).unwrap();
++                        let hold = request.uri().query() == Some("hold");
++                        body.send_data(Bytes::from_static(b"download-start"), !hold).unwrap();
++                        if hold {
++                            hold_download.notified().await;
++                            body.send_data(Bytes::from_static(b"download-end"), true).unwrap();
++                        }
++                        return;
++                    }
+                     let packet = matches!(request.uri().path(), "/transport.js/session/2" | "/transport.js/session/3");
+                     let mut request_body = request.into_body();
+                     if packet {
+@@ -229,7 +307,7 @@
+             if direct_front {
+                 let (socket, is_h2) = front::classify(socket).await.unwrap();
+                 assert!(is_h2);
+-                let promote = matches!(scheduling, front::StreamScheduling::XhttpDuplexPacket);
++                let promote = matches!(scheduling, front::StreamScheduling::XhttpDuplexPacket | front::StreamScheduling::XhttpDuplexPacketDownload);
+                 front::serve(socket, router, scheduling, promote, promote).await.unwrap();
+                 return;
+             }
+@@ -252,7 +330,7 @@
+             }
+             let request = request.body(()).unwrap();
+             let (response, mut request_body) = client.send_request(request, false).unwrap();
+-            if matches!(scheduling, front::StreamScheduling::XhttpDuplexPacket) {
++            if matches!(scheduling, front::StreamScheduling::XhttpDuplexPacket | front::StreamScheduling::XhttpDuplexPacketDownload) {
+                 let standard = 65_535;
+                 request_body.reserve_capacity(128 * 1024);
+                 while request_body.capacity() < standard {
+@@ -263,7 +341,8 @@
+             request_body.send_data(Bytes::from_static(b"first"), false).unwrap();
+             let mut response_body = response.await.unwrap().into_body();
+             assert_eq!(response_body.data().await.unwrap().unwrap(), "ready");
+-            if matches!(scheduling, front::StreamScheduling::XhttpDuplexPacket) {
++            let mut active_download = None;
++            if matches!(scheduling, front::StreamScheduling::XhttpDuplexPacket | front::StreamScheduling::XhttpDuplexPacketDownload) {
+                 let packet = |sequence| Request::post(format!("http://vpn.invalid/transport.js/session/{sequence}"))
+                     .header(header::CONTENT_LENGTH, "5")
+                     .body(()).unwrap();
+@@ -282,6 +361,19 @@
+                 }).await.is_err());
+                 assert_eq!(held_body.capacity(), default);
+                 let mut client = client.ready().await.unwrap();
++                if matches!(scheduling, front::StreamScheduling::XhttpDuplexPacketDownload) {
++                    let get = |uri| Request::get(uri).body(()).unwrap();
++                    let (response, _) = client.send_request(get("http://vpn.invalid/transport.js/session?hold"), true).unwrap();
++                    let mut body = response.await.unwrap().into_body();
++                    assert_eq!(body.data().await.unwrap().unwrap(), "download-start");
++                    active_download = Some(body);
++                    client = client.ready().await.unwrap();
++                    let (response, _) = client.send_request(get("http://vpn.invalid/transport.js/session"), true).unwrap();
++                    let mut body = response.await.unwrap().into_body();
++                    assert_eq!(body.data().await.unwrap().unwrap(), "download-start");
++                    assert!(body.data().await.is_none());
++                    client = client.ready().await.unwrap();
++                }
+                 let (concurrent, mut concurrent_body) = client.send_request(packet(3), false).unwrap();
+                 concurrent_body.send_data(Bytes::from_static(b"short"), true).unwrap();
+                 assert_eq!(concurrent.await.unwrap().status(), StatusCode::NO_CONTENT);
+@@ -292,6 +384,11 @@
+             assert!(response_body.data().await.is_none());
+             let trailers = response_body.trailers().await.unwrap().unwrap();
+             assert_eq!(trailers["x-test-result"], "complete");
++            if let Some(mut body) = active_download {
++                release_download.notify_one();
++                assert_eq!(body.data().await.unwrap().unwrap(), "download-end");
++                assert!(body.data().await.is_none());
++            }
+         }).await.unwrap();
+     }
+ 
+@@ -447,9 +544,9 @@
+     };
+     let authority = request.uri().authority().cloned()
+         .or_else(|| request.headers().get(header::HOST).and_then(|v| v.to_str().ok()?.parse().ok()));
+-    let (target, use_h2, coalesce_packet) = if path.starts_with(&router.grpc_prefix) {
++    let (target, use_h2, coalesce_packet, long_xhttp_post) = if path.starts_with(&router.grpc_prefix) {
+         deferred_upload = None;
+-        (&router.grpc, true, false)
++        (&router.grpc, true, false, false)
+     } else if let Some(suffix) = path.strip_prefix(&router.xhttp_path)
+         .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+     {
+@@ -460,13 +557,17 @@
+             deferred_upload = None;
+         }
+         let coalesce = router.coalesce_packets && packet;
+-        (&router.xhttp, true, coalesce)
++        let long_post = deferred_upload.is_some()
++            && direct_body
++            && !request.body().is_end_stream()
++            && !suffix.trim_matches('/').contains('/');
++        (&router.xhttp, true, coalesce, long_post)
+     } else if request.version() == Version::HTTP_2 {
+         deferred_upload = None;
+-        (&router.fallback_h2, true, false)
++        (&router.fallback_h2, true, false, false)
+     } else {
+         deferred_upload = None;
+-        (&router.fallback_h1, false, false)
++        (&router.fallback_h1, false, false, false)
+     };
+     if request.uri().scheme() != Some(&Scheme::HTTP) || request.uri().authority().is_none() {
+         let Some(path_query) = request.uri().path_and_query().cloned() else {
+@@ -502,7 +603,7 @@
+             headers.insert(header::HOST, authority);
+         }
+     }
+-    let Ok(mut response) = target.client.request(request, coalesce_packet, deferred_upload).await else {
++    let Ok(mut response) = target.client.request(request, coalesce_packet, long_xhttp_post, deferred_upload).await else {
+         return Ok(empty(StatusCode::BAD_GATEWAY));
+     };
+     strip_hop_headers(response.headers_mut());
+@@ -578,7 +679,8 @@
+         Some("xhttp-duplex") if direct_front => front::StreamScheduling::XhttpDuplex,
+         Some("xhttp-duplex-flush") if direct_front => front::StreamScheduling::XhttpDuplexFlush,
+         Some("xhttp-duplex-packet") if direct_front => front::StreamScheduling::XhttpDuplexPacket,
+-        Some(_) => return Err("-inline-streams expects off, on, packet-up, xhttp-packets, xhttp-duplex, xhttp-duplex-flush or xhttp-duplex-packet; enabled modes require -direct-front on".into()),
++        Some("xhttp-duplex-packet-download") if direct_front => front::StreamScheduling::XhttpDuplexPacketDownload,
++        Some(_) => return Err("-inline-streams expects off, on, packet-up, xhttp-packets, xhttp-duplex, xhttp-duplex-flush, xhttp-duplex-packet or xhttp-duplex-packet-download; enabled modes require -direct-front on".into()),
+     };
+     let coalesce_packets = match options.get("-coalesce-packets").map(String::as_str) {
+         None | Some("off") => false,
+--- a/h2/src/proto/streams/flow_control.rs
++++ b/h2/src/proto/streams/flow_control.rs
+@@ -46,6 +46,7 @@
+     /// This can go negative if a user declares a smaller target window than
+     /// the peer knows about.
+     available: Window,
++    batch_updates: bool,
+ }
+ 
+ impl FlowControl {
+@@ -53,7 +54,12 @@
+         FlowControl {
+             window_size: Window(0),
+             available: Window(0),
+-        }
++            batch_updates: false,
++        }
++    }
++
++    pub fn batch_window_updates(&mut self) {
++        self.batch_updates = true;
+     }
+ 
+     /// Returns the window size as known by the peer
+@@ -98,7 +104,12 @@
+         }
+ 
+         let unclaimed = available.0 - self.window_size.0;
+-        let threshold = self.window_size.0 / UNCLAIMED_DENOMINATOR * UNCLAIMED_NUMERATOR;
++        let window = self.window_size.0;
++        let threshold = if self.batch_updates && window > crate::frame::DEFAULT_MAX_FRAME_SIZE as i32 {
++            window.saturating_add(window / 4)
++        } else {
++            window / UNCLAIMED_DENOMINATOR * UNCLAIMED_NUMERATOR
++        };
+ 
+         if unclaimed < threshold {
+             None

@@ -1,0 +1,2494 @@
+--- a/h2/src/proto/connection.rs
++++ b/h2/src/proto/connection.rs
+@@ -24,6 +24,7 @@
+     codec: Codec<T, Prioritized<B>>,
+ 
+     inner: ConnectionInner<P, B>,
++    waiting_for_input: bool,
+ }
+ 
+ // Extracted part of `Connection` which does not depend on `T`. Reduces the amount of duplicated
+@@ -167,6 +168,7 @@
+         span.follows_from(tracing::Span::current());
+         Connection {
+             codec,
++            waiting_for_input: false,
+             inner: ConnectionInner {
+                 state: State::Open,
+                 error: None,
+@@ -320,8 +322,26 @@
+         self.inner.ping_pong.take_user_pings()
+     }
+ 
++    pub fn try_poll_stream_writes(
++        &mut self,
++        cx: &mut Context,
++        ready_to_skip_read: impl FnOnce(&T, &mut Context<'_>) -> bool,
++    ) -> Result<bool, Error> {
++        if !self.waiting_for_input || !matches!(self.inner.state, State::Open) {
++            return Ok(false);
++        }
++        if !ready_to_skip_read(self.codec.get_mut(), cx) {
++            return Ok(false);
++        }
++        if let Poll::Ready(Err(error)) = self.inner.streams.poll_complete(cx, &mut self.codec) {
++            return Err(self.remote_go_away_if_idle().unwrap_or_else(|| error.into()));
++        }
++        Ok(true)
++    }
++
+     /// Advances the internal state of the connection.
+     pub fn poll(&mut self, cx: &mut Context) -> Poll<Result<(), Error>> {
++        self.waiting_for_input = false;
+         // XXX(eliza): cloning the span is unfortunately necessary here in
+         // order to placate the borrow checker — `self` is mutably borrowed by
+         // `poll2`, which means that we can't borrow `self.span` to enter it.
+@@ -416,11 +436,14 @@
+             }
+             ready!(self.poll_ready(cx))?;
+ 
+-            match self
+-                .inner
+-                .as_dyn()
+-                .recv_frame(ready!(Pin::new(&mut self.codec).poll_next(cx)?))?
+-            {
++            let frame = match Pin::new(&mut self.codec).poll_next(cx) {
++                Poll::Ready(result) => result.transpose()?,
++                Poll::Pending => {
++                    self.waiting_for_input = true;
++                    return Poll::Pending;
++                }
++            };
++            match self.inner.as_dyn().recv_frame(frame)? {
+                 ReceivedFrame::Settings(frame) => {
+                     self.inner.settings.recv_settings(
+                         frame,
+--- a/h2/src/client.rs
++++ b/h2/src/client.rs
+@@ -1427,6 +1427,21 @@
+         assert!(size <= proto::MAX_WINDOW_SIZE);
+         self.inner.set_initial_window_size(size)?;
+         Ok(())
++    }
++
++    /// Poll pending stream writes, provided the previous full poll armed the reader.
++    /// The readiness predicate must preserve the connection's existing task waker.
++    #[doc(hidden)]
++    pub fn try_poll_stream_writes(
++        &mut self,
++        cx: &mut Context<'_>,
++        ready_to_skip_read: impl FnOnce(&T, &mut Context<'_>) -> bool,
++    ) -> Result<bool, crate::Error> {
++        // The regular poll owns connection shutdown and control-frame processing.
++        if !self.inner.has_streams_or_other_references() {
++            return Ok(false);
++        }
++        self.inner.try_poll_stream_writes(cx, ready_to_skip_read).map_err(Into::into)
+     }
+ 
+     /// Takes a `PingPong` instance from the connection.
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -1,8 +1,11 @@
+ use super::{Body, BoxError, Endpoint};
+ use bytes::Bytes;
++use crate::front::UseH2ForPacket;
+ use h2::{Reason, RecvStream, SendStream, client::{Connection, SendRequest}};
+ use http_body::{Body as HttpBody, Frame, SizeHint};
+-use http_body_util::BodyExt;
++use http_body_util::{BodyExt, Full};
++use hyper_util::client::legacy::Client;
++use hyper_util::rt::{TokioExecutor, TokioTimer};
+ use hyper::{Request, Response};
+ use std::future::{Future, poll_fn};
+ use std::io;
+@@ -26,6 +29,13 @@
+     cached: Mutex<Cached>,
+     eager_upload: bool,
+     promote_receive_window: bool,
++    packet_http1: Option<PacketHttp1>,
++}
++
++struct PacketHttp1 {
++    client: Client<Endpoint, Full<Bytes>>,
++    authority: http::uri::Authority,
++    skip_h2_ready: bool,
+ }
+ 
+ #[derive(Default)]
+@@ -47,7 +57,10 @@
+     }
+ }
+ 
+-struct UpstreamDriver(SyncMutex<DriverState>);
++struct UpstreamDriver {
++    state: SyncMutex<DriverState>,
++    write_only_flush: bool,
++}
+ 
+ struct DriverState {
+     connection: Option<Connection<TcpStream, Bytes>>,
+@@ -56,11 +69,15 @@
+ 
+ impl UpstreamDriver {
+     fn start(connection: Connection<TcpStream, Bytes>) -> Arc<Self> {
+-        let handle = Arc::new(Self(SyncMutex::new(DriverState { connection: Some(connection), waker: None })));
++        let handle = Arc::new(Self {
++            state: SyncMutex::new(DriverState { connection: Some(connection), waker: None }),
++            write_only_flush: std::env::var_os("CADDY_SE_EXPERIMENT_UPSTREAM_FLUSH")
++                .is_some_and(|mode| mode == "1"),
++        });
+         let owner = Arc::clone(&handle);
+         tokio::spawn(async move {
+             poll_fn(|cx| {
+-                let mut state = owner.0.lock().unwrap();
++                let mut state = owner.state.lock().unwrap();
+                 if state.waker.as_ref().is_none_or(|waker| !waker.will_wake(cx.waker())) {
+                     state.waker = Some(cx.waker().clone());
+                 }
+@@ -81,13 +98,25 @@
+     }
+ 
+     fn drive_ready(&self) {
+-        let Ok(mut state) = self.0.try_lock() else { return; };
++        let Ok(mut state) = self.state.try_lock() else { return; };
+         let DriverState { connection, waker } = &mut *state;
+         let (Some(io), Some(owner)) = (connection.as_mut(), waker.as_ref()) else { return; };
+         // Keep pending I/O registered with the connection owner. That task
+         // remains responsible for progress after this best-effort poll.
+         let mut cx = Context::from_waker(owner);
+-        if Pin::new(io).poll(&mut cx).is_ready() {
++        let flushed = self.write_only_flush.then(|| {
++            io.try_poll_stream_writes(&mut cx, |socket, cx| {
++                // The reactor may have readied the socket since the owner last
++                // ran. In that case process input and control frames as usual.
++                tokio::task::coop::has_budget_remaining() && socket.poll_read_ready(cx).is_pending()
++            })
++        });
++        let finished = match flushed {
++            Some(Ok(true)) => false,
++            Some(Err(_)) => true,
++            _ => Pin::new(io).poll(&mut cx).is_ready(),
++        };
++        if finished {
+             *connection = None;
+             owner.wake_by_ref();
+         }
+@@ -98,7 +127,19 @@
+     pub fn new(address: SocketAddrV4, eager_upload: bool) -> Self {
+         let promote_receive_window = eager_upload && std::env::var("CADDY_SE_EXPERIMENT_STREAM_WINDOW")
+             .is_ok_and(|value| value == "1");
+-        Self { address, cached: Mutex::new(Cached::default()), eager_upload, promote_receive_window }
++        let packet_http1 = eager_upload.then(|| std::env::var("CADDY_SE_EXPERIMENT_PACKET_H1").ok()).flatten()
++            .and_then(|mode| match mode.as_str() {
++                "1" => Some(PacketHttp1::new(address, false)),
++                "2" | "3" => Some(PacketHttp1::new(address, true)),
++                _ => None,
++            });
++        Self {
++            address,
++            cached: Mutex::new(Cached::default()),
++            eager_upload,
++            promote_receive_window,
++            packet_http1,
++        }
+     }
+ 
+     async fn connect_if_needed(&self) -> Result<(u64, Peer), BoxError> {
+@@ -146,8 +187,12 @@
+         long_xhttp_post: bool,
+         deferred_upload: Option<&mut Option<UploadFuture>>,
+     ) -> Result<Response<Body>, BoxError> {
++        let packet_http1 = self.packet_http1.as_ref()
++            .filter(|_| request.extensions().get::<UseH2ForPacket>().is_none());
+         let (parts, mut inbound) = request.into_parts();
+-        let Peer { sender: mut request_sender, driver } = self.ready().await?;
++        let h1_only_until_classified = coalesce_packet && packet_http1
++            .is_some_and(|http1| http1.skip_h2_ready);
++        let held_peer = if h1_only_until_classified { None } else { Some(self.ready().await?) };
+         let first_frame = if coalesce_packet {
+             timeout(Duration::from_millis(1), inbound.frame()).await.ok().flatten().transpose()?
+         } else {
+@@ -157,13 +202,25 @@
+         let first_frame = match first_frame {
+             Some(frame) if inbound.is_end_stream() => match frame.into_data() {
+                 Ok(data) if data.len() <= PACKET_FRAME_LIMIT => {
+-                    let response = request_sender.send_complete_request(request, Some(data))?;
++                    if let Some(http1) = packet_http1.filter(|_| PacketHttp1::accepts(&request, data.len()))
++                    {
++                        return http1.send(request, data).await;
++                    }
++                    let mut sender = match held_peer {
++                        Some(peer) => peer.sender,
++                        None => self.ready().await?.sender,
++                    };
++                    let response = sender.send_complete_request(request, Some(data))?;
+                     return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));
+                 }
+                 Ok(data) => Some(Frame::data(data)),
+                 Err(frame) => Some(frame),
+             },
+             frame => frame,
++        };
++        let Peer { sender: mut request_sender, driver } = match held_peer {
++            Some(peer) => peer,
++            None => self.ready().await?,
+         };
+         if first_frame.is_none() && inbound.is_end_stream() {
+             let response = request_sender.send_complete_request(request, None)?;
+@@ -210,6 +267,46 @@
+     }
+ }
+ 
++impl PacketHttp1 {
++    fn new(address: SocketAddrV4, skip_h2_ready: bool) -> Self {
++        let client = Client::builder(TokioExecutor::new())
++            .pool_timer(TokioTimer::new())
++            .pool_idle_timeout(Duration::from_secs(120))
++            .pool_max_idle_per_host(8)
++            .retry_canceled_requests(false)
++            .build(Endpoint(address));
++        Self {
++            client,
++            authority: address.to_string().parse().expect("valid IPv4 endpoint"),
++            skip_h2_ready,
++        }
++    }
++
++    fn accepts(request: &Request<()>, bytes: usize) -> bool {
++        let headers = request.headers();
++        let mut lengths = headers.get_all(http::header::CONTENT_LENGTH).iter();
++        let size = lengths.next().and_then(|value| value.to_str().ok()?.parse::<usize>().ok());
++        request.uri().authority().is_some()
++            && !headers.contains_key(http::header::TE)
++            && size == Some(bytes)
++            && lengths.next().is_none()
++    }
++
++    async fn send(&self, mut request: Request<()>, data: Bytes) -> Result<Response<Body>, BoxError> {
++        let mut uri = request.uri().clone().into_parts();
++        let host = http::HeaderValue::from_str(
++            uri.authority.as_ref().expect("eligible packet has authority").as_str(),
++        )?;
++        // Use the fixed endpoint as the pool key, while preserving the host seen by Xray.
++        uri.authority = Some(self.authority.clone());
++        *request.uri_mut() = http::Uri::from_parts(uri)?;
++        *request.version_mut() = http::Version::HTTP_11;
++        request.headers_mut().insert(http::header::HOST, host);
++        let response = self.client.request(request.map(|()| Full::new(data))).await?;
++        Ok(response.map(Body::Incoming))
++    }
++}
++
+ async fn send_packet_frame(stream: &mut SendStream<Bytes>, frame: Frame<Bytes>, end: bool) -> Result<bool, BoxError> {
+     match frame.into_data() {
+         Ok(data) if data.len() <= PACKET_FRAME_LIMIT => {
+@@ -357,3 +454,91 @@
+         if self.is_end_stream() { SizeHint::with_exact(0) } else { SizeHint::default() }
+     }
+ }
++
++#[cfg(test)]
++mod upstream_flush_tests {
++    use super::*;
++
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn short_post_h1_keeps_authority_path_and_body() {
++        use hyper::service::service_fn;
++        use hyper_util::rt::TokioIo;
++        use std::convert::Infallible;
++        use tokio::net::TcpListener;
++
++        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let address = match listener.local_addr().unwrap() {
++            std::net::SocketAddr::V4(addr) => addr,
++            _ => unreachable!(),
++        };
++        let server = tokio::spawn(async move {
++            let (socket, _) = listener.accept().await.unwrap();
++            let service = service_fn(|request: Request<hyper::body::Incoming>| async {
++                assert_eq!(request.version(), http::Version::HTTP_11);
++                assert_eq!(request.method(), http::Method::POST);
++                assert_eq!(request.headers()[http::header::HOST], "vpn.lab:8443");
++                assert_eq!(request.uri().path_and_query().unwrap().as_str(), "/packet/session/1?q=x");
++                assert_eq!(request.into_body().collect().await.unwrap().to_bytes(), Bytes::from_static(b"test"));
++                Ok::<_, Infallible>(Response::builder().status(201).body(Full::new(Bytes::from_static(b"ok"))).unwrap())
++            });
++            let _ = hyper::server::conn::http1::Builder::new()
++                .serve_connection(TokioIo::new(socket), service).await;
++        });
++        timeout(Duration::from_secs(3), async {
++            let http1 = PacketHttp1::new(address, true);
++            let mut request = Request::builder().method(http::Method::POST)
++                .uri("http://vpn.lab:8443/packet/session/1?q=x")
++                .header(http::header::CONTENT_LENGTH, "4").body(()).unwrap();
++            assert!(PacketHttp1::accepts(&request, 4));
++            assert!(!PacketHttp1::accepts(&request, 3));
++            request.headers_mut().insert(http::header::TE, http::HeaderValue::from_static("trailers"));
++            assert!(!PacketHttp1::accepts(&request, 4));
++            request.headers_mut().remove(http::header::TE);
++            let response = http1.send(request, Bytes::from_static(b"test")).await.unwrap();
++            assert_eq!(response.status(), 201);
++            assert_eq!(response.into_body().collect().await.unwrap().to_bytes(), Bytes::from_static(b"ok"));
++        }).await.unwrap();
++        server.abort();
++    }
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn guarded_client_flush_sends_data_with_the_owner_parked() {
++        let (client_io, server_io) = tokio::io::duplex(64 * 1024);
++        let (mut sender, mut connection) = h2::client::handshake(client_io).await.unwrap();
++        let (accepted, request_arrived) = tokio::sync::oneshot::channel();
++        let server = tokio::spawn(async move {
++            let mut connection = h2::server::handshake(server_io).await.unwrap();
++            let (request, _response) = connection.accept().await.unwrap().unwrap();
++            let mut body = request.into_body();
++            accepted.send(()).unwrap();
++            tokio::select! {
++                biased;
++                data = body.data() => data.unwrap().unwrap(),
++                extra = connection.accept() => panic!("unexpected stream: {extra:?}"),
++            }
++        });
++        timeout(Duration::from_secs(3), async {
++            let armed = poll_fn(|cx| Poll::Ready(connection.try_poll_stream_writes(cx, |_, _| {
++                panic!("read wait is unarmed before the first full poll");
++            }))).await.unwrap();
++            assert!(!armed);
++
++            let request = Request::builder().method("POST").uri("http://origin/stream")
++                .body(()).unwrap();
++            let (_response, mut body) = sender.send_request(request, false).unwrap();
++            tokio::select! {
++                arrived = request_arrived => arrived.unwrap(),
++                result = &mut connection => panic!("connection closed: {result:?}"),
++            }
++            body.send_data(Bytes::from_static(b"request DATA"), true).unwrap();
++            let guarded = poll_fn(|cx| Poll::Ready(connection.try_poll_stream_writes(cx, |_, _| false)))
++                .await.unwrap();
++            assert!(!guarded);
++            let flushed = poll_fn(|cx| Poll::Ready(connection.try_poll_stream_writes(cx, |_, _| true)))
++                .await.unwrap();
++            assert!(flushed);
++            assert_eq!(server.await.unwrap(), Bytes::from_static(b"request DATA"));
++        }).await.unwrap();
++    }
++}
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -29,6 +29,7 @@
+     cached: Mutex<Cached>,
+     eager_upload: bool,
+     promote_receive_window: bool,
++    batch_origin_credit: bool,
+     packet_http1: Option<PacketHttp1>,
+ }
+ 
+@@ -127,6 +128,8 @@
+     pub fn new(address: SocketAddrV4, eager_upload: bool) -> Self {
+         let promote_receive_window = eager_upload && std::env::var("CADDY_SE_EXPERIMENT_STREAM_WINDOW")
+             .is_ok_and(|value| value == "1");
++        let batch_origin_credit = eager_upload && std::env::var_os("CADDY_SE_EXPERIMENT_BATCH_ORIGIN_CREDIT")
++            .is_some_and(|mode| mode == "1");
+         let packet_http1 = eager_upload.then(|| std::env::var("CADDY_SE_EXPERIMENT_PACKET_H1").ok()).flatten()
+             .and_then(|mode| match mode.as_str() {
+                 "1" => Some(PacketHttp1::new(address, false)),
+@@ -138,6 +141,7 @@
+             cached: Mutex::new(Cached::default()),
+             eager_upload,
+             promote_receive_window,
++            batch_origin_credit,
+             packet_http1,
+         }
+     }
+@@ -260,8 +264,14 @@
+                 (response.await?, None)
+             }
+         };
+-        if self.promote_receive_window && long_xhttp_post {
+-            response.body_mut().promote_stream_window();
++        if long_xhttp_post {
++            let receive = response.body_mut();
++            if self.promote_receive_window {
++                receive.promote_stream_window();
++            }
++            if self.batch_origin_credit {
++                receive.batch_window_updates();
++            }
+         }
+         Ok(response.map(|body| Body::Direct(Downstream::new(body, upload))))
+     }
+--- a/h2/src/proto/streams/flow_control.rs
++++ b/h2/src/proto/streams/flow_control.rs
+@@ -46,7 +46,7 @@
+     /// This can go negative if a user declares a smaller target window than
+     /// the peer knows about.
+     available: Window,
+-    batch_updates: bool,
++    batch_updates: Option<bool>,
+ }
+ 
+ impl FlowControl {
+@@ -54,12 +54,12 @@
+         FlowControl {
+             window_size: Window(0),
+             available: Window(0),
+-            batch_updates: false,
+-        }
+-    }
+-
+-    pub fn batch_window_updates(&mut self) {
+-        self.batch_updates = true;
++            batch_updates: None,
++        }
++    }
++
++    pub fn batch_window_updates(&mut self, additional_quarter: bool) {
++        self.batch_updates = Some(additional_quarter);
+     }
+ 
+     /// Returns the window size as known by the peer
+@@ -105,10 +105,15 @@
+ 
+         let unclaimed = available.0 - self.window_size.0;
+         let window = self.window_size.0;
+-        let threshold = if self.batch_updates && window > crate::frame::DEFAULT_MAX_FRAME_SIZE as i32 {
+-            window.saturating_add(window / 4)
+-        } else {
+-            window / UNCLAIMED_DENOMINATOR * UNCLAIMED_NUMERATOR
++        let threshold = match self.batch_updates {
++            Some(additional_quarter) if window > crate::frame::DEFAULT_MAX_FRAME_SIZE as i32 => {
++                if additional_quarter {
++                    window.saturating_add(window / 4)
++                } else {
++                    window
++                }
++            }
++            _ => window / UNCLAIMED_DENOMINATOR * UNCLAIMED_NUMERATOR,
+         };
+ 
+         if unclaimed < threshold {
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -1691,10 +1691,10 @@
+             .release_capacity(capacity, &mut stream, &mut me.actions.task)
+     }
+ 
+-    pub fn batch_window_updates(&mut self) {
++    pub fn batch_window_updates(&mut self, additional_quarter: bool) {
+         let mut me = self.inner.lock().unwrap();
+         let mut stream = me.store.resolve(self.key);
+-        stream.recv_flow.batch_window_updates();
++        stream.recv_flow.batch_window_updates(additional_quarter);
+     }
+ 
+     pub fn promote_stream_window(&mut self) {
+--- a/h2/src/share.rs
++++ b/h2/src/share.rs
+@@ -471,7 +471,13 @@
+     /// Delay updates while this receive stream still has enough peer credit.
+     #[doc(hidden)]
+     pub fn batch_window_updates(&mut self) {
+-        self.inner.inner.batch_window_updates();
++        self.inner.inner.batch_window_updates(true);
++    }
++
++    /// Return credit when the reclaimed space reaches the peer's remaining window.
++    #[doc(hidden)]
++    pub fn batch_window_updates_balanced(&mut self) {
++        self.inner.inner.batch_window_updates(false);
+     }
+ 
+     /// Increase a default-sized, active receive stream to 128 KiB.
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -29,7 +29,7 @@
+     cached: Mutex<Cached>,
+     eager_upload: bool,
+     promote_receive_window: bool,
+-    batch_origin_credit: bool,
++    batch_origin_credit: Option<bool>,
+     packet_http1: Option<PacketHttp1>,
+ }
+ 
+@@ -128,8 +128,13 @@
+     pub fn new(address: SocketAddrV4, eager_upload: bool) -> Self {
+         let promote_receive_window = eager_upload && std::env::var("CADDY_SE_EXPERIMENT_STREAM_WINDOW")
+             .is_ok_and(|value| value == "1");
+-        let batch_origin_credit = eager_upload && std::env::var_os("CADDY_SE_EXPERIMENT_BATCH_ORIGIN_CREDIT")
+-            .is_some_and(|mode| mode == "1");
++        let batch_origin_credit = eager_upload.then(|| {
++            match std::env::var("CADDY_SE_EXPERIMENT_BATCH_ORIGIN_CREDIT").as_deref() {
++                Ok("1") => Some(true),
++                Ok("2") => Some(false),
++                _ => None,
++            }
++        }).flatten();
+         let packet_http1 = eager_upload.then(|| std::env::var("CADDY_SE_EXPERIMENT_PACKET_H1").ok()).flatten()
+             .and_then(|mode| match mode.as_str() {
+                 "1" => Some(PacketHttp1::new(address, false)),
+@@ -269,8 +274,10 @@
+             if self.promote_receive_window {
+                 receive.promote_stream_window();
+             }
+-            if self.batch_origin_credit {
+-                receive.batch_window_updates();
++            match self.batch_origin_credit {
++                Some(true) => receive.batch_window_updates(),
++                Some(false) => receive.batch_window_updates_balanced(),
++                None => {}
+             }
+         }
+         Ok(response.map(|body| Body::Direct(Downstream::new(body, upload))))
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -178,7 +178,7 @@
+     }
+ 
+     #[tokio::test(flavor = "current_thread")]
+-    async fn receive_window_promotion_leaves_the_other_stream_unchanged() {
++    async fn balanced_window_promotion_leaves_the_other_stream_unchanged() {
+         const STANDARD: usize = 65_535;
+         const LARGER: usize = 128 * 1024;
+         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+@@ -209,6 +209,7 @@
+             let mut second = second.await.unwrap().into_body();
+             first.promote_stream_window();
+             first.promote_stream_window();
++            first.batch_window_updates_balanced();
+             assert_eq!(first.flow_control().available_capacity(), LARGER as isize);
+             assert_eq!(second.flow_control().available_capacity(), STANDARD as isize);
+ 
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -11,7 +11,8 @@
+ use std::io;
+ use std::net::SocketAddrV4;
+ use std::pin::Pin;
+-use std::sync::{Arc, Mutex as SyncMutex};
++use std::sync::{Arc, LazyLock, Mutex as SyncMutex};
++use std::sync::atomic::{AtomicUsize, Ordering};
+ use std::task::{Context, Poll, Waker};
+ use tokio::net::TcpStream;
+ use tokio::sync::Mutex;
+@@ -24,9 +25,28 @@
+ 
+ pub type UploadFuture = Pin<Box<dyn Future<Output = Result<(), BoxError>> + Send>>;
+ 
++static XHTTP_PEERS: LazyLock<usize> = LazyLock::new(|| {
++    match std::env::var("CADDY_SE_EXPERIMENT_XHTTP_PEERS").as_deref() {
++        Ok("2") => 2,
++        Ok("4") => 4,
++        _ => 1,
++    }
++});
++
++#[derive(Clone, Copy)]
++pub(crate) struct UpstreamShard(usize);
++
++impl UpstreamShard {
++    pub(crate) fn for_frontend() -> Option<Self> {
++        static NEXT: AtomicUsize = AtomicUsize::new(0);
++        let peers = *XHTTP_PEERS;
++        (peers > 1).then(|| Self(NEXT.fetch_add(1, Ordering::Relaxed) % peers))
++    }
++}
++
+ pub struct DirectH2 {
+     address: SocketAddrV4,
+-    cached: Mutex<Cached>,
++    cached: Vec<Mutex<Cached>>,
+     eager_upload: bool,
+     promote_receive_window: bool,
+     batch_origin_credit: Option<bool>,
+@@ -141,9 +161,11 @@
+                 "2" | "3" => Some(PacketHttp1::new(address, true)),
+                 _ => None,
+             });
++        let peer_count = if eager_upload { *XHTTP_PEERS } else { 1 };
++        let cached = (0..peer_count).map(|_| Mutex::new(Cached::default())).collect();
+         Self {
+             address,
+-            cached: Mutex::new(Cached::default()),
++            cached,
+             eager_upload,
+             promote_receive_window,
+             batch_origin_credit,
+@@ -151,8 +173,8 @@
+         }
+     }
+ 
+-    async fn connect_if_needed(&self) -> Result<(u64, Peer), BoxError> {
+-        let mut cache = self.cached.lock().await;
++    async fn connect_if_needed(&self, cache: &Mutex<Cached>) -> Result<(u64, Peer), BoxError> {
++        let mut cache = cache.lock().await;
+         if let Some(peer) = &cache.peer {
+             return Ok((cache.generation, peer.clone()));
+         }
+@@ -175,17 +197,18 @@
+         Ok((cache.generation, peer))
+     }
+ 
+-    async fn ready(&self) -> Result<Peer, BoxError> {
+-        let (generation, first) = self.connect_if_needed().await?;
++    async fn ready(&self, cache: &Mutex<Cached>) -> Result<Peer, BoxError> {
++        let (generation, first) = self.connect_if_needed(cache).await?;
+         if let Ok(sender) = first.ready().await {
+             return Ok(sender);
+         }
+-        let mut cache = self.cached.lock().await;
+-        if cache.generation == generation {
+-            cache.peer = None;
+-        }
+-        drop(cache);
+-        let (_, second) = self.connect_if_needed().await?;
++        {
++            let mut cached = cache.lock().await;
++            if cached.generation == generation {
++                cached.peer = None;
++            }
++        }
++        let (_, second) = self.connect_if_needed(cache).await?;
+         Ok(second.ready().await?)
+     }
+ 
+@@ -199,9 +222,11 @@
+         let packet_http1 = self.packet_http1.as_ref()
+             .filter(|_| request.extensions().get::<UseH2ForPacket>().is_none());
+         let (parts, mut inbound) = request.into_parts();
++        let shard = parts.extensions.get::<UpstreamShard>().map_or(0, |shard| shard.0);
++        let cache = self.cached.get(shard).unwrap_or(&self.cached[0]);
+         let h1_only_until_classified = coalesce_packet && packet_http1
+             .is_some_and(|http1| http1.skip_h2_ready);
+-        let held_peer = if h1_only_until_classified { None } else { Some(self.ready().await?) };
++        let held_peer = if h1_only_until_classified { None } else { Some(self.ready(cache).await?) };
+         let first_frame = if coalesce_packet {
+             timeout(Duration::from_millis(1), inbound.frame()).await.ok().flatten().transpose()?
+         } else {
+@@ -217,7 +242,7 @@
+                     }
+                     let mut sender = match held_peer {
+                         Some(peer) => peer.sender,
+-                        None => self.ready().await?.sender,
++                        None => self.ready(cache).await?.sender,
+                     };
+                     let response = sender.send_complete_request(request, Some(data))?;
+                     return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));
+@@ -229,7 +254,7 @@
+         };
+         let Peer { sender: mut request_sender, driver } = match held_peer {
+             Some(peer) => peer,
+-            None => self.ready().await?,
++            None => self.ready(cache).await?,
+         };
+         if first_frame.is_none() && inbound.is_end_stream() {
+             let response = request_sender.send_complete_request(request, None)?;
+@@ -476,6 +501,38 @@
+ mod upstream_flush_tests {
+     use super::*;
+ 
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn upstream_cache_reuses_the_peer_within_each_shard() {
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let std::net::SocketAddr::V4(address) = listener.local_addr().unwrap() else { unreachable!() };
++        let server = tokio::spawn(async move {
++            for number in 0..3 {
++                let (socket, _) = listener.accept().await.unwrap();
++                tokio::spawn(async move {
++                    let mut connection = h2::server::handshake(socket).await.unwrap();
++                    while let Some(request) = connection.accept().await {
++                        let (_, mut reply) = request.unwrap();
++                        let response = Response::builder().header("x-lab-peer", number.to_string()).body(()).unwrap();
++                        reply.send_response(response, true).unwrap();
++                    }
++                });
++            }
++        });
++        let mut upstream = DirectH2::new(address, true);
++        upstream.cached.resize_with(4, || Mutex::new(Cached::default()));
++        timeout(Duration::from_secs(3), async {
++            for (shard, peer) in [(0, "0"), (1, "1"), (1, "1"), (0, "0"), (2, "2"), (2, "2")] {
++                let request = Request::builder()
++                    .uri("http://fixture/transport.js")
++                    .extension(UpstreamShard(shard))
++                    .body(Body::Empty).unwrap();
++                let response = upstream.request(request, false, false, None).await.unwrap();
++                assert_eq!(response.headers()["x-lab-peer"], peer);
++            }
++        }).await.unwrap();
++        server.await.unwrap();
++    }
+ 
+     #[tokio::test(flavor = "current_thread")]
+     async fn short_post_h1_keeps_authority_path_and_body() {
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -1,5 +1,5 @@
+ use super::{Body, BoxError, Router, packet_upload, relay_request};
+-use crate::direct::{CONNECTION_WINDOW, Downstream, PACKET_FRAME_LIMIT, forward_body_from};
++use crate::direct::{CONNECTION_WINDOW, Downstream, PACKET_FRAME_LIMIT, UpstreamShard, forward_body_from};
+ use http_body::{Body as _, Frame};
+ use std::future::poll_fn;
+ use std::io::{self, IoSlice};
+@@ -217,6 +217,7 @@
+     let mut connection = h2::server::Builder::new()
+         .initial_connection_window_size(CONNECTION_WINDOW)
+         .handshake(socket).await?;
++    let upstream_shard = UpstreamShard::for_frontend();
+     let mut active_uploads: Option<Arc<AtomicUsize>> = None;
+     let mut first = std::pin::pin!(None);
+     let mut packet = std::pin::pin!(None);
+@@ -310,6 +311,9 @@
+         };
+         let Some(request) = next else { return Ok(()); };
+         let (mut request, sender) = request?;
++        if let Some(shard) = upstream_shard {
++            request.extensions_mut().insert(shard);
++        }
+         let mut active_upload = None;
+         if mixed_aware && request.method() == http::Method::POST {
+             if let Some(suffix) = xhttp_suffix(&router, request.uri().path()) {
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -223,6 +223,7 @@
+     let mut packet = std::pin::pin!(None);
+     let mut download: Option<Pin<Box<Option<_>>>> = None;
+     let mut order = InlineOrder::StreamFirst;
++    let write_pass = std::env::var("CADDY_SE_EXPERIMENT_FRONT_WRITE_PASS").is_ok_and(|value| value == "1");
+     let download_slot = matches!(scheduling, StreamScheduling::XhttpDuplexPacketDownload);
+     let packet_slot = download_slot || matches!(scheduling, StreamScheduling::XhttpDuplexPacket);
+     let flush_after_data = (packet_slot || matches!(scheduling, StreamScheduling::XhttpDuplexFlush))
+@@ -254,7 +255,15 @@
+                         if queued && incoming.is_pending() {
+                             // DATA queued by the inline stream can be flushed
+                             // before yielding to the same connection again.
+-                            incoming = connection.poll_accept(cx);
++                            if write_pass && tokio::task::coop::has_budget_remaining() {
++                                match connection.try_poll_stream_writes(cx) {
++                                    Ok(true) => {}
++                                    Ok(false) => incoming = connection.poll_accept(cx),
++                                    Err(error) => incoming = Poll::Ready(Some(Err(error))),
++                                }
++                            } else {
++                                incoming = connection.poll_accept(cx);
++                            }
+                         }
+                         match incoming {
+                             Poll::Ready(next) => Poll::Ready((completed, packet_completed, download_completed, Some(next))),
+@@ -370,6 +379,48 @@
+     use tokio::io::AsyncWriteExt;
+ 
+     #[tokio::test(flavor = "current_thread")]
++    async fn flush_after_read_poll_sends_data_and_keeps_accept_live() {
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let addr = listener.local_addr().unwrap();
++        let server = tokio::spawn(async move {
++            let (socket, _) = listener.accept().await.unwrap();
++            let mut connection = h2::server::handshake(socket).await.unwrap();
++            std::future::poll_fn(|cx| {
++                assert!(!connection.try_poll_stream_writes(cx).unwrap());
++                Poll::Ready(())
++            }).await;
++            let (_, mut reply) = connection.accept().await.unwrap().unwrap();
++            let mut out = reply.send_response(http::Response::new(()), false).unwrap();
++            std::future::poll_fn(|cx| {
++                assert!(connection.poll_accept(cx).is_pending());
++                out.send_data(bytes::Bytes::from_static(b"first"), true).unwrap();
++                assert!(connection.try_poll_stream_writes(cx).unwrap());
++                Poll::Ready(())
++            }).await;
++
++            let (_, mut reply) = connection.accept().await.unwrap().unwrap();
++            reply.send_response(http::Response::new(()), true).unwrap();
++            let _ = connection.accept().await;
++        });
++        tokio::time::timeout(std::time::Duration::from_secs(3), async {
++            let socket = TcpStream::connect(addr).await.unwrap();
++            let (mut client, connection) = h2::client::handshake(socket).await.unwrap();
++            let owner = tokio::spawn(connection);
++            let request = || http::Request::builder().uri("http://localhost/").body(()).unwrap();
++            let (response, _) = client.send_request(request(), true).unwrap();
++            let mut body = response.await.unwrap().into_body();
++            assert_eq!(body.data().await.unwrap().unwrap(), b"first"[..]);
++            assert!(body.data().await.is_none());
++            client = client.ready().await.unwrap();
++            let (response, _) = client.send_request(request(), true).unwrap();
++            assert!(response.await.unwrap().into_body().is_end_stream());
++            drop(client);
++            owner.abort();
++            server.await.unwrap();
++        }).await.unwrap();
++    }
++
++    #[tokio::test(flavor = "current_thread")]
+     async fn replays_every_byte_after_protocol_detection() {
+         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+         for (message, expected_h2) in [(PREFACE.as_slice(), true), (b"GET /fallback HTTP/1.1\r\n\r\n".as_slice(), false)] {
+--- a/h2/src/server.rs
++++ b/h2/src/server.rs
+@@ -414,6 +414,15 @@
+         }
+     }
+ 
++    /// Flushes queued stream writes after a full poll armed the input waker.
++    ///
++    /// Call once in the same task poll, after queuing stream data. Continue
++    /// using the regular connection poll to handle input, control and close.
++    #[doc(hidden)]
++    pub fn try_poll_stream_writes(&mut self, cx: &mut Context<'_>) -> Result<bool, crate::Error> {
++        self.connection.try_poll_stream_writes(cx, |_, _| true).map_err(Into::into)
++    }
++
+     /// Accept the next incoming request on this connection.
+     pub async fn accept(
+         &mut self,
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -37,6 +37,13 @@
+     Ok((socket, h2))
+ }
+ 
++impl PrefacedSocket {
++    fn waiting_for_socket(&self, cx: &mut Context<'_>) -> bool {
++        self.offset == self.length && tokio::task::coop::has_budget_remaining()
++            && self.socket.poll_read_ready(cx).is_pending()
++    }
++}
++
+ impl AsyncRead for PrefacedSocket {
+     fn poll_read(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+         if self.offset < self.length {
+@@ -103,11 +110,15 @@
+     sender: h2::server::SendResponse<bytes::Bytes>,
+     flush_after_data: Option<Arc<AtomicBool>>,
+     _active_upload: Option<ActiveXhttpUpload>,
++    signal: Option<Arc<AtomicBool>>,
+ ) {
+     let request = request.map(|body| Body::Direct(Downstream::new(body, None)));
+     let mut deferred_upload = None;
+     let deferred = router.join_xhttp_streams.then_some(&mut deferred_upload);
+-    let Ok(response) = relay_request(&router, request, deferred).await;
++    let Ok(mut response) = relay_request(&router, request, deferred).await;
++    if let (Some(signal), Body::Direct(downstream)) = (signal, response.body_mut()) {
++        downstream.signal_data(signal);
++    }
+     let Some(mut upload) = deferred_upload else {
+         let _ = write_response(response, sender, flush_after_data.as_deref()).await;
+         return;
+@@ -224,6 +235,11 @@
+     let mut download: Option<Pin<Box<Option<_>>>> = None;
+     let mut order = InlineOrder::StreamFirst;
+     let write_pass = std::env::var("CADDY_SE_EXPERIMENT_FRONT_WRITE_PASS").is_ok_and(|value| value == "1");
++    let tagged_response = write_pass && std::env::var_os("CADDY_SE_EXPERIMENT_XHTTP_RESPONSE_DATA_WAKE")
++        .is_some_and(|mode| mode == "1");
++    let mut response_signal: Option<Arc<AtomicBool>> = None;
++    let mut write_only_last_poll = false;
++    let mut full_poll_armed = false;
+     let download_slot = matches!(scheduling, StreamScheduling::XhttpDuplexPacketDownload);
+     let packet_slot = download_slot || matches!(scheduling, StreamScheduling::XhttpDuplexPacket);
+     let flush_after_data = (packet_slot || matches!(scheduling, StreamScheduling::XhttpDuplexFlush))
+@@ -244,8 +260,32 @@
+                     let (completed, packet_completed, download_completed, next) = std::future::poll_fn(|cx| {
+                         // Let the connection make newly read DATA visible to the
+                         // upload before polling the stream on this wakeup.
++                        let response_ready = response_signal.as_ref()
++                            .is_some_and(|signal| signal.swap(false, Ordering::AcqRel));
++                        let side_idle = packet.is_none()
++                            && download.as_ref().is_none_or(|slot| slot.as_ref().get_ref().is_none());
++                        let mut completed = false;
++                        if response_ready && full_poll_armed && !write_only_last_poll && side_idle
++                            && tokio::task::coop::has_budget_remaining()
++                        {
++                            completed = std::future::Future::poll(Pin::as_mut(&mut active), cx).is_ready();
++                            if !completed && flush_after_data.as_ref().is_some_and(|flag| flag.load(Ordering::Relaxed)) {
++                                match connection.try_poll_stream_writes_if(cx, PrefacedSocket::waiting_for_socket) {
++                                    Ok(true) => {
++                                        flush_after_data.as_ref().unwrap().store(false, Ordering::Relaxed);
++                                        write_only_last_poll = true;
++                                        return Poll::Pending;
++                                    }
++                                    Ok(false) => {}
++                                    Err(error) => return Poll::Ready((false, false, false, Some(Some(Err(error))))),
++                                }
++                            }
++                        }
++                        // Follow every write-only turn with a full poll. On fallback,
++                        // let new client DATA reach the upload before returning.
++                        write_only_last_poll = false;
+                         let mut incoming = connection.poll_accept(cx);
+-                        let completed = std::future::Future::poll(Pin::as_mut(&mut active), cx).is_ready();
++                        completed = completed || std::future::Future::poll(Pin::as_mut(&mut active), cx).is_ready();
+                         let download_completed = download.as_mut().and_then(|slot| slot.as_mut().as_pin_mut())
+                             .is_some_and(|pending| std::future::Future::poll(pending, cx).is_ready());
+                         let packet_completed = packet.as_mut().as_pin_mut()
+@@ -265,6 +305,7 @@
+                                 incoming = connection.poll_accept(cx);
+                             }
+                         }
++                        full_poll_armed = incoming.is_pending();
+                         match incoming {
+                             Poll::Ready(next) => Poll::Ready((completed, packet_completed, download_completed, Some(next))),
+                             Poll::Pending if completed || packet_completed || download_completed =>
+@@ -274,6 +315,7 @@
+                     }).await;
+                     if completed {
+                         first.set(None);
++                        response_signal = None;
+                     }
+                     if packet_completed {
+                         packet.set(None);
+@@ -357,7 +399,12 @@
+         } else {
+             None
+         };
+-        let stream = serve_stream(router.clone(), request, sender, flush, active_upload);
++        let signal = (tagged_response && inline_upload).then(|| Arc::new(AtomicBool::new(false)));
++        if inline_upload {
++            response_signal = signal.clone();
++            write_only_last_poll = false;
++        }
++        let stream = serve_stream(router.clone(), request, sender, flush, active_upload, signal);
+         match inline {
+             Some(preference) if first_free => {
+                 order = preference;
+@@ -421,6 +468,49 @@
+     }
+ 
+     #[tokio::test(flavor = "current_thread")]
++    async fn response_readiness_is_set_for_data_before_consumption() {
++        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
++        let address = listener.local_addr().unwrap();
++        let (connected, client_ready) = tokio::sync::oneshot::channel();
++        let server = tokio::spawn(async move {
++            let (socket, _) = listener.accept().await.unwrap();
++            let mut connection = h2::server::handshake(socket).await.unwrap();
++            let (_, mut reply) = connection.accept().await.unwrap().unwrap();
++            let mut stream = reply.send_response(http::Response::new(()), false).unwrap();
++            let client = async move {
++                client_ready.await.unwrap();
++                stream.send_data(bytes::Bytes::from_static(b"measured data"), true).unwrap();
++            };
++            tokio::pin!(client);
++            tokio::select! {
++                _ = &mut client => {
++                    let _ = connection.accept().await;
++                }
++                _ = connection.accept() => panic!("closed before data was sent"),
++            }
++        });
++        tokio::time::timeout(std::time::Duration::from_secs(3), async {
++            let socket = TcpStream::connect(address).await.unwrap();
++            let (mut client, connection) = h2::client::handshake(socket).await.unwrap();
++            let owner = tokio::spawn(connection);
++            let request = http::Request::builder().uri("http://localhost/").body(()).unwrap();
++            let (response, _) = client.send_request(request, true).unwrap();
++            let mut body = response.await.unwrap().into_body();
++            let signal = Arc::new(AtomicBool::new(false));
++            body.signal_data(signal.clone());
++            assert!(!signal.load(Ordering::Acquire));
++            connected.send(()).unwrap();
++            let bytes = body.data().await.unwrap().unwrap();
++            assert!(signal.load(Ordering::Acquire));
++            assert_eq!(bytes, b"measured data"[..]);
++            assert!(body.data().await.is_none());
++            drop(client);
++            owner.abort();
++            server.await.unwrap();
++        }).await.unwrap();
++    }
++
++    #[tokio::test(flavor = "current_thread")]
+     async fn replays_every_byte_after_protocol_detection() {
+         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+         for (message, expected_h2) in [(PREFACE.as_slice(), true), (b"GET /fallback HTTP/1.1\r\n\r\n".as_slice(), false)] {
+--- a/h2/src/server.rs
++++ b/h2/src/server.rs
+@@ -420,7 +420,17 @@
+     /// using the regular connection poll to handle input, control and close.
+     #[doc(hidden)]
+     pub fn try_poll_stream_writes(&mut self, cx: &mut Context<'_>) -> Result<bool, crate::Error> {
+-        self.connection.try_poll_stream_writes(cx, |_, _| true).map_err(Into::into)
++        self.try_poll_stream_writes_if(cx, |_, _| true)
++    }
++
++    /// Flushes a queued response only if the previous reader can stay armed.
++    #[doc(hidden)]
++    pub fn try_poll_stream_writes_if(
++        &mut self,
++        cx: &mut Context<'_>,
++        reader_pending: impl FnOnce(&T, &mut Context<'_>) -> bool,
++    ) -> Result<bool, crate::Error> {
++        self.connection.try_poll_stream_writes(cx, reader_pending).map_err(Into::into)
+     }
+ 
+     /// Accept the next incoming request on this connection.
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -447,6 +447,10 @@
+ }
+ 
+ impl Downstream {
++    pub(crate) fn signal_data(&mut self, signal: Arc<std::sync::atomic::AtomicBool>) {
++        self.source.signal_data(signal);
++    }
++
+     pub fn new(source: RecvStream, upload: Option<JoinHandle<Result<(), BoxError>>>) -> Self {
+         Self { source, upload, data_done: false, finished: false }
+     }
+--- a/h2/src/share.rs
++++ b/h2/src/share.rs
+@@ -495,6 +495,12 @@
+     pub fn stream_id(&self) -> StreamId {
+         self.inner.stream_id()
+     }
++
++    /// Set a readiness hint before waking the consumer of a nonempty DATA frame.
++    #[doc(hidden)]
++    pub fn signal_data(&mut self, signal: std::sync::Arc<std::sync::atomic::AtomicBool>) {
++        self.inner.inner.signal_data(signal);
++    }
+ }
+ 
+ #[cfg(feature = "stream")]
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -1719,6 +1719,10 @@
+     pub fn stream_id(&self) -> StreamId {
+         self.inner.lock().unwrap().store[self.key].id
+     }
++
++    pub(crate) fn signal_data(&mut self, signal: Arc<std::sync::atomic::AtomicBool>) {
++        self.inner.lock().unwrap().store[self.key].data_ready = Some(signal);
++    }
+ }
+ 
+ impl fmt::Debug for OpaqueStreamRef {
+--- a/h2/src/proto/streams/stream.rs
++++ b/h2/src/proto/streams/stream.rs
+@@ -111,6 +111,7 @@
+ 
+     /// Task tracking receiving frames
+     pub recv_task: Option<Waker>,
++    pub(super) data_ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+ 
+     /// Task tracking pushed promises.
+     pub push_task: Option<Waker>,
+@@ -198,6 +199,7 @@
+             is_recv: true,
+             allow_empty_data: true,
+             recv_task: None,
++            data_ready: None,
+             push_task: None,
+             pending_push_promises: store::Queue::new(),
+             content_length: ContentLength::Omitted,
+--- a/h2/src/proto/streams/recv.rs
++++ b/h2/src/proto/streams/recv.rs
+@@ -817,6 +817,7 @@
+         }
+ 
+         let is_budgeted = !frame.is_end_stream();
++        let signals_data = !frame.payload().is_empty();
+         let event = Event::Data(DataEvent {
+             payload: frame.into_payload(),
+             is_budgeted,
+@@ -824,6 +825,11 @@
+ 
+         // Push the frame onto the recv buffer
+         stream.pending_recv.push_back(&mut self.buffer, event);
++        if signals_data {
++            if let Some(signal) = &stream.data_ready {
++                signal.store(true, std::sync::atomic::Ordering::Release);
++            }
++        }
+         stream.notify_recv();
+ 
+         Ok(DataFrameAccounting::Charge)
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -130,6 +130,46 @@
+ #[cfg(test)]
+ mod tests {
+     use super::*;
++
++    #[tokio::test(flavor = "current_thread")]
++    async fn one_priority_response_moves_ahead_of_queued_work() {
++        use std::sync::atomic::{AtomicBool, Ordering};
++        use std::task::Poll;
++
++        let (finished, mut results) = tokio::sync::mpsc::unbounded_channel();
++        let mut wake = Vec::new();
++        for index in 0..3 {
++            let ready = Arc::new(AtomicBool::new(false));
++            let activated = Arc::clone(&ready);
++            let finished = finished.clone();
++            let (registered, waker) = tokio::sync::oneshot::channel();
++            let mut registered = Some(registered);
++            tokio::spawn(std::future::poll_fn(move |cx| {
++                if activated.load(Ordering::Relaxed) {
++                    finished.send(index).unwrap();
++                    return Poll::Ready(());
++                }
++                if let Some(registered) = registered.take() {
++                    registered.send(cx.waker().clone()).unwrap();
++                }
++                Poll::Pending
++            }));
++            wake.push((ready, waker.await.unwrap()));
++        }
++        tokio::spawn(async move {
++            for (index, (ready, waker)) in wake.into_iter().enumerate() {
++                ready.store(true, Ordering::Relaxed);
++                if index == 0 {
++                    waker.wake();
++                } else {
++                    tokio::task::caddy_wake_response(&waker);
++                }
++            }
++        }).await.unwrap();
++        for index in [1, 0, 2] {
++            assert_eq!(results.recv().await, Some(index));
++        }
++    }
+ 
+     #[test]
+     fn normalized_paths_match_fixed_routes() {
+--- a/h2/src/proto/streams/stream.rs
++++ b/h2/src/proto/streams/stream.rs
+@@ -380,6 +380,12 @@
+     pub fn notify_recv(&mut self) {
+         if let Some(task) = self.recv_task.take() {
+             task.wake();
++        }
++    }
++
++    pub(super) fn notify_response(&mut self) {
++        if let Some(task) = self.recv_task.take() {
++            tokio::task::caddy_wake_response(&task);
+         }
+     }
+ 
+--- a/h2/src/proto/streams/recv.rs
++++ b/h2/src/proto/streams/recv.rs
+@@ -817,7 +817,7 @@
+         }
+ 
+         let is_budgeted = !frame.is_end_stream();
+-        let signals_data = !frame.payload().is_empty();
++        let payload_size = frame.payload().len();
+         let event = Event::Data(DataEvent {
+             payload: frame.into_payload(),
+             is_budgeted,
+@@ -825,12 +825,22 @@
+ 
+         // Push the frame onto the recv buffer
+         stream.pending_recv.push_back(&mut self.buffer, event);
+-        if signals_data {
+-            if let Some(signal) = &stream.data_ready {
++        if let Some(signal) = &stream.data_ready {
++            if payload_size != 0 {
+                 signal.store(true, std::sync::atomic::Ordering::Release);
+             }
+-        }
+-        stream.notify_recv();
++            static TAGGED_PRIORITY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++                std::env::var_os("CADDY_SE_EXPERIMENT_TAGGED_RESPONSE_PRIORITY")
++                    .is_some_and(|mode| mode == "1")
++            });
++            if payload_size >= 1024 && *TAGGED_PRIORITY {
++                stream.notify_response();
++            } else {
++                stream.notify_recv();
++            }
++        } else {
++            stream.notify_recv();
++        }
+ 
+         Ok(DataFrameAccounting::Charge)
+     }
+--- a/tokio/src/runtime/scheduler/current_thread/mod.rs
++++ b/tokio/src/runtime/scheduler/current_thread/mod.rs
+@@ -64,6 +64,7 @@
+ struct Core {
+     /// Scheduler run queue
+     tasks: VecDeque<Notified>,
++    response_priority: ResponsePriority,
+ 
+     /// Current tick
+     tick: u32,
+@@ -82,6 +83,12 @@
+     /// True if a task panicked without being handled and the runtime is
+     /// configured to shutdown on unhandled panic.
+     unhandled_panic: bool,
++}
++
++enum ResponsePriority {
++    Available,
++    Queued,
++    Cooling,
+ }
+ 
+ /// Scheduler state shared between threads.
+@@ -182,6 +189,7 @@
+ 
+         let core = AtomicCell::new(Some(Box::new(Core {
+             tasks: VecDeque::with_capacity(INITIAL_CAPACITY),
++            response_priority: ResponsePriority::Available,
+             tick: 0,
+             driver: Some(driver),
+             metrics: MetricsBatch::new(&handle.shared.worker_metrics),
+@@ -345,6 +353,12 @@
+ 
+     fn next_local_task(&mut self, handle: &Handle) -> Option<Notified> {
+         let ret = self.tasks.pop_front();
++        if ret.is_some() {
++            self.response_priority = match self.response_priority {
++                ResponsePriority::Queued => ResponsePriority::Cooling,
++                ResponsePriority::Cooling | ResponsePriority::Available => ResponsePriority::Available,
++            };
++        }
+         handle
+             .shared
+             .worker_metrics
+@@ -353,7 +367,15 @@
+     }
+ 
+     fn push_task(&mut self, handle: &Handle, task: Notified) {
+-        self.tasks.push_back(task);
++        if !self.tasks.is_empty() && matches!(self.response_priority, ResponsePriority::Available)
++            && crate::task::caddy_take_response_priority()
++        {
++            // At least one normal poll follows each response-priority poll.
++            self.tasks.push_front(task);
++            self.response_priority = ResponsePriority::Queued;
++        } else {
++            self.tasks.push_back(task);
++        }
+         self.metrics.inc_local_schedule_count();
+         handle
+             .shared
+--- a/tokio/src/task/mod.rs
++++ b/tokio/src/task/mod.rs
+@@ -289,6 +289,32 @@
+ 
+     mod yield_now;
+     pub use yield_now::yield_now;
++
++    std::thread_local! {
++        static CADDY_RESPONSE_WAKE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++    }
++
++    /// Requests one preferential local poll for a response waker.
++    #[doc(hidden)]
++    pub fn caddy_wake_response(waker: &std::task::Waker) {
++        struct Reset<'a>(&'a std::cell::Cell<bool>, bool);
++        impl Drop for Reset<'_> {
++            fn drop(&mut self) {
++                self.0.set(self.1);
++            }
++        }
++
++        if CADDY_RESPONSE_WAKE.try_with(|hint| {
++            let _reset = Reset(hint, hint.replace(true));
++            waker.wake_by_ref();
++        }).is_err() {
++            waker.wake_by_ref();
++        }
++    }
++
++    pub(crate) fn caddy_take_response_priority() -> bool {
++        CADDY_RESPONSE_WAKE.try_with(|hint| hint.replace(false)).unwrap_or(false)
++    }
+ 
+     pub mod coop;
+     #[doc(hidden)]
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -104,6 +104,23 @@
+         .filter(|suffix| suffix.is_empty() || suffix.starts_with('/'))
+ }
+ 
++static ACTIVE_INLINE_RESPONSES: AtomicUsize = AtomicUsize::new(0);
++
++struct InlineResponseActivity(&'static AtomicUsize);
++
++impl InlineResponseActivity {
++    fn start(active: &'static AtomicUsize) -> Self {
++        active.fetch_add(1, Ordering::AcqRel);
++        Self(active)
++    }
++}
++
++impl Drop for InlineResponseActivity {
++    fn drop(&mut self) {
++        self.0.fetch_sub(1, Ordering::AcqRel);
++    }
++}
++
+ async fn serve_stream(
+     router: Arc<Router>,
+     request: http::Request<h2::RecvStream>,
+@@ -111,21 +128,25 @@
+     flush_after_data: Option<Arc<AtomicBool>>,
+     _active_upload: Option<ActiveXhttpUpload>,
+     signal: Option<Arc<AtomicBool>>,
++    active_responses: Option<&'static AtomicUsize>,
+ ) {
+     let request = request.map(|body| Body::Direct(Downstream::new(body, None)));
+     let mut deferred_upload = None;
+     let deferred = router.join_xhttp_streams.then_some(&mut deferred_upload);
+     let Ok(mut response) = relay_request(&router, request, deferred).await;
+-    if let (Some(signal), Body::Direct(downstream)) = (signal, response.body_mut()) {
+-        downstream.signal_data(signal);
+-    }
++    let response_activity = if let (Some(signal), Body::Direct(downstream)) = (signal, response.body_mut()) {
++        downstream.signal_data(signal, active_responses);
++        active_responses.map(InlineResponseActivity::start)
++    } else {
++        None
++    };
+     let Some(mut upload) = deferred_upload else {
+-        let _ = write_response(response, sender, flush_after_data.as_deref()).await;
++        let _ = write_response(response, sender, flush_after_data.as_deref(), response_activity).await;
+         return;
+     };
+ 
+     let mut download = std::pin::pin!(write_response(
+-        response, sender, flush_after_data.as_deref(),
++        response, sender, flush_after_data.as_deref(), response_activity,
+     ));
+     tokio::select! {
+         biased;
+@@ -145,6 +166,7 @@
+     response: http::Response<Body>,
+     mut sender: h2::server::SendResponse<bytes::Bytes>,
+     flush_after_data: Option<&AtomicBool>,
++    _response_activity: Option<InlineResponseActivity>,
+ ) -> Result<(), BoxError> {
+     let (head, mut body) = response.into_parts();
+     let response = http::Response::from_parts(head, ());
+@@ -237,6 +259,9 @@
+     let write_pass = std::env::var("CADDY_SE_EXPERIMENT_FRONT_WRITE_PASS").is_ok_and(|value| value == "1");
+     let tagged_response = write_pass && std::env::var_os("CADDY_SE_EXPERIMENT_XHTTP_RESPONSE_DATA_WAKE")
+         .is_some_and(|mode| mode == "1");
++    let adaptive_response = tagged_response && std::env::var_os("CADDY_SE_EXPERIMENT_ADAPTIVE_RESPONSE_PRIORITY")
++        .is_some_and(|mode| mode == "1");
++    let active_responses = adaptive_response.then_some(&ACTIVE_INLINE_RESPONSES);
+     let mut response_signal: Option<Arc<AtomicBool>> = None;
+     let mut write_only_last_poll = false;
+     let mut full_poll_armed = false;
+@@ -261,7 +286,8 @@
+                         // Let the connection make newly read DATA visible to the
+                         // upload before polling the stream on this wakeup.
+                         let response_ready = response_signal.as_ref()
+-                            .is_some_and(|signal| signal.swap(false, Ordering::AcqRel));
++                            .is_some_and(|signal| signal.swap(false, Ordering::AcqRel))
++                            && active_responses.is_none_or(|active| active.load(Ordering::Acquire) >= 2);
+                         let side_idle = packet.is_none()
+                             && download.as_ref().is_none_or(|slot| slot.as_ref().get_ref().is_none());
+                         let mut completed = false;
+@@ -404,7 +430,7 @@
+             response_signal = signal.clone();
+             write_only_last_poll = false;
+         }
+-        let stream = serve_stream(router.clone(), request, sender, flush, active_upload, signal);
++        let stream = serve_stream(router.clone(), request, sender, flush, active_upload, signal, active_responses);
+         match inline {
+             Some(preference) if first_free => {
+                 order = preference;
+@@ -471,15 +497,20 @@
+     async fn response_readiness_is_set_for_data_before_consumption() {
+         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+         let address = listener.local_addr().unwrap();
+-        let (connected, client_ready) = tokio::sync::oneshot::channel();
++        static TEST_ACTIVE: AtomicUsize = AtomicUsize::new(0);
++        let (send_frame, mut frames) = tokio::sync::mpsc::channel::<(bytes::Bytes, bool)>(1);
+         let server = tokio::spawn(async move {
+             let (socket, _) = listener.accept().await.unwrap();
+             let mut connection = h2::server::handshake(socket).await.unwrap();
+             let (_, mut reply) = connection.accept().await.unwrap().unwrap();
+             let mut stream = reply.send_response(http::Response::new(()), false).unwrap();
+             let client = async move {
+-                client_ready.await.unwrap();
+-                stream.send_data(bytes::Bytes::from_static(b"measured data"), true).unwrap();
++                while let Some((bytes, end)) = frames.recv().await {
++                    stream.send_data(bytes, end).unwrap();
++                    if end {
++                        return;
++                    }
++                }
+             };
+             tokio::pin!(client);
+             tokio::select! {
+@@ -497,13 +528,23 @@
+             let (response, _) = client.send_request(request, true).unwrap();
+             let mut body = response.await.unwrap().into_body();
+             let signal = Arc::new(AtomicBool::new(false));
+-            body.signal_data(signal.clone());
+-            assert!(!signal.load(Ordering::Acquire));
+-            connected.send(()).unwrap();
+-            let bytes = body.data().await.unwrap().unwrap();
+-            assert!(signal.load(Ordering::Acquire));
+-            assert_eq!(bytes, b"measured data"[..]);
++            body.signal_data(signal.clone(), Some(&TEST_ACTIVE));
++            let first = InlineResponseActivity::start(&TEST_ACTIVE);
++            let mut other = None;
++            for (index, expected) in [false, true, false].into_iter().enumerate() {
++                if index == 1 {
++                    other = Some(InlineResponseActivity::start(&TEST_ACTIVE));
++                } else if index == 2 {
++                    drop(other.take());
++                }
++                let bytes = bytes::Bytes::from_static(b"measured data");
++                send_frame.send((bytes.clone(), index == 2)).await.unwrap();
++                assert_eq!(body.data().await.unwrap().unwrap(), bytes);
++                assert_eq!(signal.swap(false, Ordering::AcqRel), expected);
++            }
+             assert!(body.data().await.is_none());
++            drop(first);
++            assert_eq!(TEST_ACTIVE.load(Ordering::Acquire), 0);
+             drop(client);
+             owner.abort();
+             server.await.unwrap();
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -447,8 +447,12 @@
+ }
+ 
+ impl Downstream {
+-    pub(crate) fn signal_data(&mut self, signal: Arc<std::sync::atomic::AtomicBool>) {
+-        self.source.signal_data(signal);
++    pub(crate) fn signal_data(
++        &mut self,
++        signal: Arc<std::sync::atomic::AtomicBool>,
++        active_responses: Option<&'static AtomicUsize>,
++    ) {
++        self.source.signal_data(signal, active_responses);
+     }
+ 
+     pub fn new(source: RecvStream, upload: Option<JoinHandle<Result<(), BoxError>>>) -> Self {
+--- a/h2/src/share.rs
++++ b/h2/src/share.rs
+@@ -6,6 +6,8 @@
+ use http::HeaderMap;
+ 
+ use std::fmt;
++use std::sync::Arc;
++use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+ #[cfg(feature = "stream")]
+ use std::pin::Pin;
+ use std::task::{Context, Poll};
+@@ -498,8 +500,28 @@
+ 
+     /// Set a readiness hint before waking the consumer of a nonempty DATA frame.
+     #[doc(hidden)]
+-    pub fn signal_data(&mut self, signal: std::sync::Arc<std::sync::atomic::AtomicBool>) {
+-        self.inner.inner.signal_data(signal);
++    pub fn signal_data(
++        &mut self,
++        ready: Arc<AtomicBool>,
++        active_responses: Option<&'static AtomicUsize>,
++    ) {
++        self.inner.inner.signal_data(DataSignal { ready, active_responses });
++    }
++}
++
++/// Readiness hint for the proxy's inline response future.
++pub(crate) struct DataSignal {
++    ready: Arc<AtomicBool>,
++    active_responses: Option<&'static AtomicUsize>,
++}
++
++impl DataSignal {
++    pub(crate) fn mark(&self) -> bool {
++        if self.active_responses.is_some_and(|active| active.load(Ordering::Acquire) < 2) {
++            return false;
++        }
++        self.ready.store(true, Ordering::Release);
++        true
+     }
+ }
+ 
+--- a/h2/src/proto/streams/stream.rs
++++ b/h2/src/proto/streams/stream.rs
+@@ -111,7 +111,7 @@
+ 
+     /// Task tracking receiving frames
+     pub recv_task: Option<Waker>,
+-    pub(super) data_ready: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
++    pub(super) data_ready: Option<crate::share::DataSignal>,
+ 
+     /// Task tracking pushed promises.
+     pub push_task: Option<Waker>,
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -1720,7 +1720,7 @@
+         self.inner.lock().unwrap().store[self.key].id
+     }
+ 
+-    pub(crate) fn signal_data(&mut self, signal: Arc<std::sync::atomic::AtomicBool>) {
++    pub(crate) fn signal_data(&mut self, signal: crate::share::DataSignal) {
+         self.inner.lock().unwrap().store[self.key].data_ready = Some(signal);
+     }
+ }
+--- a/h2/src/proto/streams/recv.rs
++++ b/h2/src/proto/streams/recv.rs
+@@ -825,19 +825,13 @@
+ 
+         // Push the frame onto the recv buffer
+         stream.pending_recv.push_back(&mut self.buffer, event);
+-        if let Some(signal) = &stream.data_ready {
+-            if payload_size != 0 {
+-                signal.store(true, std::sync::atomic::Ordering::Release);
+-            }
+-            static TAGGED_PRIORITY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+-                std::env::var_os("CADDY_SE_EXPERIMENT_TAGGED_RESPONSE_PRIORITY")
+-                    .is_some_and(|mode| mode == "1")
+-            });
+-            if payload_size >= 1024 && *TAGGED_PRIORITY {
+-                stream.notify_response();
+-            } else {
+-                stream.notify_recv();
+-            }
++        static TAGGED_PRIORITY: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++            std::env::var_os("CADDY_SE_EXPERIMENT_TAGGED_RESPONSE_PRIORITY")
++                .is_some_and(|mode| mode == "1")
++        });
++        let tagged = payload_size != 0 && stream.data_ready.as_ref().is_some_and(|signal| signal.mark());
++        if payload_size >= 1024 && tagged && *TAGGED_PRIORITY {
++            stream.notify_response();
+         } else {
+             stream.notify_recv();
+         }
+--- a/h2/src/frame/headers.rs
++++ b/h2/src/frame/headers.rs
+@@ -284,6 +284,34 @@
+ 
+         // Get the HEADERS frame head
+         let head = self.head();
++
++        // Bound the fast path by bytes already reserved for this write. A
++        // Huffman symbol uses at most 30 bits, and the decoded field size
++        // includes 32 bytes per entry for literal prefixes and indices.
++        static DIRECT_HEADERS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++        if *DIRECT_HEADERS.get_or_init(|| {
++            std::env::var_os("CADDY_SE_EXPERIMENT_H2_DIRECT_HEADERS").is_some_and(|mode| mode == "1")
++        }) && self.header_block.pseudo.protocol.is_none()
++        {
++            const MAX_SMALL_HEADERS: usize = 1024;
++            const HPACK_TABLE_UPDATES: usize = 32;
++            let decoded = self.header_block.calculate_header_list_size();
++            if decoded <= MAX_SMALL_HEADERS {
++                let output_bound = crate::frame::HEADER_LEN + 4 * decoded + HPACK_TABLE_UPDATES;
++                let bytes = dst.get_ref();
++                if output_bound <= dst.remaining_mut() && output_bound <= bytes.capacity() - bytes.len() {
++                    let head_pos = bytes.len();
++                    head.encode(0, dst);
++                    let payload_pos = dst.get_ref().len();
++                    let limit = dst.remaining_mut();
++                    self.header_block.encode_hpack(encoder, dst.get_mut());
++                    let payload_len = dst.get_ref().len() - payload_pos;
++                    (&mut dst.get_mut()[head_pos..head_pos + 3]).put_uint(payload_len as u64, 3);
++                    dst.set_limit(limit - payload_len);
++                    return None;
++                }
++            }
++        }
+ 
+         self.header_block
+             .into_encoding(encoder)
+@@ -992,14 +1020,16 @@
+     fn into_encoding(self, encoder: &mut hpack::Encoder) -> EncodingHeaderBlock {
+         let mut hpack = encoder.take_scratch();
+         hpack.clear();
++        self.encode_hpack(encoder, &mut hpack);
++        EncodingHeaderBlock { hpack }
++    }
++
++    fn encode_hpack(self, encoder: &mut hpack::Encoder, dst: &mut BytesMut) {
+         let headers = Iter {
+             pseudo: Some(self.pseudo),
+             fields: self.fields.into_iter(),
+         };
+-
+-        encoder.encode(headers, &mut hpack);
+-
+-        EncodingHeaderBlock { hpack }
++        encoder.encode(headers, dst);
+     }
+ 
+     /// Calculates the size of the currently decoded header list.
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -295,6 +295,49 @@
+         }).await.unwrap();
+     }
+ 
++    #[tokio::test]
++    async fn small_and_continued_headers_share_the_hpack_table() {
++        let (client_io, server_io) = tokio::io::duplex(8192);
++        let server = tokio::spawn(async move {
++            let mut connection = h2::server::handshake(server_io).await.unwrap();
++            while let Some(Ok((request, mut respond))) = connection.accept().await {
++                let size = if request.uri().path() == "/large" { 31_000 } else { 12 };
++                let response = Response::builder()
++                    .header("x-static", "reused")
++                    .header("x-value", "x".repeat(size))
++                    .header("x-static", "trailing")
++                    .body(())
++                    .unwrap();
++                respond.send_response(response, true).unwrap();
++            }
++        });
++        tokio::time::timeout(Duration::from_secs(3), async {
++            let (mut client, connection) = h2::client::Builder::new()
++                .max_header_list_size(64 * 1024)
++                .handshake::<_, Bytes>(client_io)
++                .await
++                .unwrap();
++            let driver = tokio::spawn(connection);
++            for (resource, size) in [("small", 12), ("large", 31_000), ("small", 12)] {
++                client = client.ready().await.unwrap();
++                let request = Request::get(format!("http://vpn.invalid/{resource}"))
++                    .version(Version::HTTP_2)
++                    .body(())
++                    .unwrap();
++                let (response, _) = client.send_request(request, true).unwrap();
++                let response = response.await.unwrap();
++                assert_eq!(response.headers()["x-value"].as_bytes(), vec![b'x'; size]);
++                let repeated: Vec<_> = response.headers().get_all("x-static").iter()
++                    .map(|value| value.to_str().unwrap()).collect();
++                assert_eq!(repeated, ["reused", "trailing"]);
++                assert!(response.into_body().is_end_stream());
++            }
++            drop(client);
++            driver.abort();
++        }).await.unwrap();
++        server.abort();
++    }
++
+     async fn check_authority(direct: bool) {
+         use hyper::server::conn::http2;
+         use http_body_util::Full;
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -130,6 +130,10 @@
+     signal: Option<Arc<AtomicBool>>,
+     active_responses: Option<&'static AtomicUsize>,
+ ) {
++    let tail_clock = router.tail_clock.as_ref().filter(|_| {
++        request.method() == http::Method::GET && request.body().is_end_stream()
++            && xhttp_suffix(&router, request.uri().path()).is_some()
++    });
+     let request = request.map(|body| Body::Direct(Downstream::new(body, None)));
+     let mut deferred_upload = None;
+     let deferred = router.join_xhttp_streams.then_some(&mut deferred_upload);
+@@ -141,12 +145,12 @@
+         None
+     };
+     let Some(mut upload) = deferred_upload else {
+-        let _ = write_response(response, sender, flush_after_data.as_deref(), response_activity).await;
++        let _ = write_response(response, sender, flush_after_data.as_deref(), response_activity, tail_clock).await;
+         return;
+     };
+ 
+     let mut download = std::pin::pin!(write_response(
+-        response, sender, flush_after_data.as_deref(), response_activity,
++        response, sender, flush_after_data.as_deref(), response_activity, tail_clock,
+     ));
+     tokio::select! {
+         biased;
+@@ -167,6 +171,7 @@
+     mut sender: h2::server::SendResponse<bytes::Bytes>,
+     flush_after_data: Option<&AtomicBool>,
+     _response_activity: Option<InlineResponseActivity>,
++    tail_clock: Option<&crate::tail_clock::TailClock>,
+ ) -> Result<(), BoxError> {
+     let (head, mut body) = response.into_parts();
+     let response = http::Response::from_parts(head, ());
+@@ -188,7 +193,7 @@
+         Poll::Pending => None,
+     };
+     let stream = sender.send_response(response, false)?;
+-    forward_body_from(body, stream, first, || mark_data_queued(flush_after_data)).await
++    forward_body_from(body, stream, first, tail_clock, || mark_data_queued(flush_after_data)).await
+ }
+ 
+ fn mark_data_queued(flush_after_data: Option<&AtomicBool>) {
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -271,7 +271,7 @@
+         }
+ 
+         let driver = if deferred_upload.is_some() { driver } else { None };
+-        let mut upload = Box::pin(forward_body_from(inbound, stream, None, move || {
++        let mut upload = Box::pin(forward_body_from(inbound, stream, None, None, move || {
+             if let Some(driver) = &driver {
+                 driver.drive_ready();
+             }
+@@ -400,6 +400,7 @@
+     mut inbound: Body,
+     mut stream: SendStream<Bytes>,
+     mut first: Option<Result<Frame<Bytes>, BoxError>>,
++    mut tail_clock: Option<&crate::tail_clock::TailClock>,
+     mut on_frame_queued: impl FnMut(),
+ ) -> Result<(), BoxError> {
+     loop {
+@@ -415,10 +416,22 @@
+                 return Err(error.into());
+             }
+         };
+-        let end = inbound.is_end_stream();
++        let mut end = inbound.is_end_stream();
+         match frame.into_data() {
+             Ok(data) => {
+                 let should_drive = !data.is_empty() && data.len() <= PACKET_FRAME_LIMIT;
++                // Bound lookahead to the first DATA frame. If another frame
++                // arrives, keep it in order for the next iteration.
++                if let Some(clock) = tail_clock.take().filter(|_| should_drive && !end) {
++                    tokio::select! {
++                        biased;
++                        next = inbound.frame() => {
++                            first = next;
++                            end = first.is_none();
++                        }
++                        _ = clock.wait() => {}
++                    }
++                }
+                 send_chunk(&mut stream, data, end).await?;
+                 if should_drive {
+                     on_frame_queued();
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,5 +1,6 @@
+ mod direct;
+ mod front;
++mod tail_clock;
+ 
+ use bytes::Bytes;
+ use direct::{DirectH2, Downstream, UploadFuture};
+@@ -123,6 +124,7 @@
+     fallback_h1: Upstream,
+     grpc_prefix: String,
+     xhttp_path: String,
++    tail_clock: Option<tail_clock::TailClock>,
+     coalesce_packets: bool,
+     join_xhttp_streams: bool,
+ }
+@@ -304,7 +306,13 @@
+                         assert!(request.body().is_end_stream());
+                         let mut body = respond.send_response(Response::new(()), false).unwrap();
+                         let hold = request.uri().query() == Some("hold");
+-                        body.send_data(Bytes::from_static(b"download-start"), !hold).unwrap();
++                        let trailing = request.uri().query() == Some("trailers");
++                        body.send_data(Bytes::from_static(b"download-start"), !hold && !trailing).unwrap();
++                        if trailing {
++                            let mut trailers = HeaderMap::new();
++                            trailers.insert("x-test-result", HeaderValue::from_static("download complete"));
++                            body.send_trailers(trailers).unwrap();
++                        }
+                         if hold {
+                             hold_download.notified().await;
+                             body.send_data(Bytes::from_static(b"download-end"), true).unwrap();
+@@ -338,6 +346,7 @@
+             fallback_h1: upstream(origin_addr, false, false, false).unwrap(),
+             grpc_prefix: "/grpc/".into(),
+             xhttp_path: "/transport.js".into(),
++            tail_clock: tail_clock::TailClock::from_environment(),
+             coalesce_packets: true,
+             join_xhttp_streams,
+         });
+@@ -414,6 +423,12 @@
+                     assert_eq!(body.data().await.unwrap().unwrap(), "download-start");
+                     assert!(body.data().await.is_none());
+                     client = client.ready().await.unwrap();
++                    let (response, _) = client.send_request(get("http://vpn.invalid/transport.js/session?trailers"), true).unwrap();
++                    let mut body = response.await.unwrap().into_body();
++                    assert_eq!(body.data().await.unwrap().unwrap(), "download-start");
++                    assert!(body.data().await.is_none());
++                    assert_eq!(body.trailers().await.unwrap().unwrap()["x-test-result"], "download complete");
++                    client = client.ready().await.unwrap();
+                 }
+                 let (concurrent, mut concurrent_body) = client.send_request(packet(3), false).unwrap();
+                 concurrent_body.send_data(Bytes::from_static(b"short"), true).unwrap();
+@@ -506,6 +521,7 @@
+             fallback_h1: upstream(backend_addr, false, false, false).unwrap(),
+             grpc_prefix: "/grpc/".into(),
+             xhttp_path: "/transport.js".into(),
++            tail_clock: None,
+             coalesce_packets: false,
+             join_xhttp_streams: false,
+         });
+@@ -789,6 +805,7 @@
+         fallback_h1: upstream(fallback, false, false, false)?,
+         grpc_prefix: prefix,
+         xhttp_path,
++        tail_clock: tail_clock::TailClock::from_environment(),
+         coalesce_packets,
+         join_xhttp_streams,
+     });
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -1,3 +1,4 @@
++use crate::tail_clock::{ActivePacket, PacketActivity, SequentialGet, TerminalWait};
+ use super::{Body, BoxError, Router, packet_upload, relay_request};
+ use crate::direct::{CONNECTION_WINDOW, Downstream, PACKET_FRAME_LIMIT, UpstreamShard, forward_body_from};
+ use http_body::{Body as _, Frame};
+@@ -127,13 +128,13 @@
+     sender: h2::server::SendResponse<bytes::Bytes>,
+     flush_after_data: Option<Arc<AtomicBool>>,
+     _active_upload: Option<ActiveXhttpUpload>,
++    _active_packet: Option<ActivePacket>,
++    sequential_get: Option<SequentialGet>,
+     signal: Option<Arc<AtomicBool>>,
+     active_responses: Option<&'static AtomicUsize>,
+ ) {
+-    let tail_clock = router.tail_clock.as_ref().filter(|_| {
+-        request.method() == http::Method::GET && request.body().is_end_stream()
+-            && xhttp_suffix(&router, request.uri().path()).is_some()
+-    });
++    let terminal_wait = router.tail_clock.as_ref().zip(sequential_get)
++        .map(|(clock, observation)| TerminalWait::new(clock, observation));
+     let request = request.map(|body| Body::Direct(Downstream::new(body, None)));
+     let mut deferred_upload = None;
+     let deferred = router.join_xhttp_streams.then_some(&mut deferred_upload);
+@@ -145,12 +146,12 @@
+         None
+     };
+     let Some(mut upload) = deferred_upload else {
+-        let _ = write_response(response, sender, flush_after_data.as_deref(), response_activity, tail_clock).await;
++        let _ = write_response(response, sender, flush_after_data.as_deref(), response_activity, terminal_wait).await;
+         return;
+     };
+ 
+     let mut download = std::pin::pin!(write_response(
+-        response, sender, flush_after_data.as_deref(), response_activity, tail_clock,
++        response, sender, flush_after_data.as_deref(), response_activity, terminal_wait,
+     ));
+     tokio::select! {
+         biased;
+@@ -171,7 +172,7 @@
+     mut sender: h2::server::SendResponse<bytes::Bytes>,
+     flush_after_data: Option<&AtomicBool>,
+     _response_activity: Option<InlineResponseActivity>,
+-    tail_clock: Option<&crate::tail_clock::TailClock>,
++    terminal_wait: Option<TerminalWait<'_>>,
+ ) -> Result<(), BoxError> {
+     let (head, mut body) = response.into_parts();
+     let response = http::Response::from_parts(head, ());
+@@ -193,7 +194,7 @@
+         Poll::Pending => None,
+     };
+     let stream = sender.send_response(response, false)?;
+-    forward_body_from(body, stream, first, tail_clock, || mark_data_queued(flush_after_data)).await
++    forward_body_from(body, stream, first, terminal_wait, || mark_data_queued(flush_after_data)).await
+ }
+ 
+ fn mark_data_queued(flush_after_data: Option<&AtomicBool>) {
+@@ -256,6 +257,7 @@
+         .initial_connection_window_size(CONNECTION_WINDOW)
+         .handshake(socket).await?;
+     let upstream_shard = UpstreamShard::for_frontend();
++    let short_posts = router.tail_clock.as_ref().map(|_| PacketActivity::new());
+     let mut active_uploads: Option<Arc<AtomicUsize>> = None;
+     let mut first = std::pin::pin!(None);
+     let mut packet = std::pin::pin!(None);
+@@ -397,13 +399,15 @@
+             request.extensions_mut().insert(shard);
+         }
+         let mut active_upload = None;
+-        if mixed_aware && request.method() == http::Method::POST {
++        let mut active_packet = None;
++        if (mixed_aware || short_posts.is_some()) && request.method() == http::Method::POST {
+             if let Some(suffix) = xhttp_suffix(&router, request.uri().path()) {
+                 if packet_upload(&request, suffix) {
+-                    if active_uploads.as_ref().is_some_and(|active| active.load(Ordering::Relaxed) != 0) {
++                    active_packet = short_posts.as_ref().map(PacketActivity::start);
++                    if mixed_aware && active_uploads.as_ref().is_some_and(|active| active.load(Ordering::Relaxed) != 0) {
+                         request.extensions_mut().insert(UseH2ForPacket);
+                     }
+-                } else if !request.body().is_end_stream() {
++                } else if mixed_aware && !request.body().is_end_stream() {
+                     let active = active_uploads.get_or_insert_with(|| Arc::new(AtomicUsize::new(0)));
+                     active_upload = Some(ActiveXhttpUpload::start(active));
+                 }
+@@ -435,7 +439,14 @@
+             response_signal = signal.clone();
+             write_only_last_poll = false;
+         }
+-        let stream = serve_stream(router.clone(), request, sender, flush, active_upload, signal, active_responses);
++        let sequential_get = short_posts.as_ref().filter(|_| {
++            request.method() == http::Method::GET && request.body().is_end_stream()
++                && xhttp_suffix(&router, request.uri().path()).is_some()
++        }).and_then(PacketActivity::observe);
++        let stream = serve_stream(
++            router.clone(), request, sender, flush, active_upload, active_packet,
++            sequential_get, signal, active_responses,
++        );
+         match inline {
+             Some(preference) if first_free => {
+                 order = preference;
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -400,7 +400,7 @@
+     mut inbound: Body,
+     mut stream: SendStream<Bytes>,
+     mut first: Option<Result<Frame<Bytes>, BoxError>>,
+-    mut tail_clock: Option<&crate::tail_clock::TailClock>,
++    mut terminal_wait: Option<crate::tail_clock::TerminalWait<'_>>,
+     mut on_frame_queued: impl FnMut(),
+ ) -> Result<(), BoxError> {
+     loop {
+@@ -422,14 +422,14 @@
+                 let should_drive = !data.is_empty() && data.len() <= PACKET_FRAME_LIMIT;
+                 // Bound lookahead to the first DATA frame. If another frame
+                 // arrives, keep it in order for the next iteration.
+-                if let Some(clock) = tail_clock.take().filter(|_| should_drive && !end) {
++                if let Some(wait) = terminal_wait.take().filter(|_| should_drive && !end) {
+                     tokio::select! {
+                         biased;
+                         next = inbound.frame() => {
+                             first = next;
+                             end = first.is_none();
+                         }
+-                        _ = clock.wait() => {}
++                        _ = wait.wait() => {}
+                     }
+                 }
+                 send_chunk(&mut stream, data, end).await?;
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -1,6 +1,6 @@
+ use crate::tail_clock::{ActivePacket, PacketActivity, SequentialGet, TerminalWait};
+ use super::{Body, BoxError, Router, packet_upload, relay_request};
+-use crate::direct::{CONNECTION_WINDOW, Downstream, PACKET_FRAME_LIMIT, UpstreamShard, forward_body_from};
++use crate::direct::{CONNECTION_WINDOW, Downstream, InlineOrigin, PACKET_FRAME_LIMIT, UpstreamShard, forward_body_from};
+ use http_body::{Body as _, Frame};
+ use std::future::poll_fn;
+ use std::io::{self, IoSlice};
+@@ -150,20 +150,34 @@
+         return;
+     };
+ 
++    let mut upstream = response.extensions_mut().remove::<InlineOrigin>().and_then(InlineOrigin::claim);
+     let mut download = std::pin::pin!(write_response(
+         response, sender, flush_after_data.as_deref(), response_activity, terminal_wait,
+     ));
+-    tokio::select! {
+-        biased;
+-        result = &mut download => {
+-            if result.is_ok() {
+-                // A clean response half-close leaves the upload open.
+-                let _ = upload.await;
+-            }
+-        }
+-        _ = &mut upload => {
+-            let _ = download.await;
+-        }
++    let exchange = async {
++        tokio::select! {
++            biased;
++            result = &mut download => {
++                if result.is_ok() {
++                    // A clean response half-close leaves the upload open.
++                    let _ = upload.await;
++                }
++            }
++            _ = &mut upload => {
++                let _ = download.await;
++            }
++        }
++    };
++    if let Some(upstream) = &mut upstream {
++        // Drive control frames and the opposite direction even while one body
++        // is waiting for its downstream flow-control window.
++        let mut exchange = std::pin::pin!(exchange);
++        poll_fn(|cx| {
++            upstream.poll(cx);
++            exchange.as_mut().poll(cx)
++        }).await;
++    } else {
++        exchange.await;
+     }
+ }
+ 
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -48,6 +48,7 @@
+     address: SocketAddrV4,
+     cached: Vec<Mutex<Cached>>,
+     eager_upload: bool,
++    inline_origin: bool,
+     promote_receive_window: bool,
+     batch_origin_credit: Option<bool>,
+     packet_http1: Option<PacketHttp1>,
+@@ -76,22 +77,96 @@
+         self.sender = self.sender.ready().await?;
+         Ok(self)
+     }
++
++    fn into_request_parts(self) -> (SendRequest<Bytes>, Option<Arc<UpstreamDriver>>) {
++        if let Some(driver) = &self.driver {
++            driver.resume_background();
++        }
++        (self.sender, self.driver)
++    }
+ }
+ 
+ struct UpstreamDriver {
+     state: SyncMutex<DriverState>,
+     write_only_flush: bool,
++    inline_origin: bool,
+ }
+ 
+ struct DriverState {
+     connection: Option<Connection<TcpStream, Bytes>>,
+     waker: Option<Waker>,
++    lease: Option<InlineLeaseState>,
++    generation: u64,
++}
++
++struct InlineLeaseState {
++    generation: u64,
++    waker: Option<Waker>,
++}
++
++#[derive(Clone)]
++pub(crate) struct InlineOrigin(Arc<UpstreamDriver>);
++
++pub(crate) struct InlineOriginLease {
++    driver: Arc<UpstreamDriver>,
++    generation: u64,
++}
++
++impl InlineOrigin {
++    pub(crate) fn claim(self) -> Option<InlineOriginLease> {
++        let generation = {
++            let mut state = self.0.state.lock().unwrap();
++            if state.connection.is_none() || state.lease.is_some() {
++                return None;
++            }
++            state.generation = state.generation.wrapping_add(1);
++            let generation = state.generation;
++            state.lease = Some(InlineLeaseState { generation, waker: None });
++            generation
++        };
++        Some(InlineOriginLease { driver: self.0, generation })
++    }
++}
++
++impl InlineOriginLease {
++    pub(crate) fn poll(&mut self, cx: &mut Context<'_>) {
++        let mut state = self.driver.state.lock().unwrap();
++        let DriverState { connection, lease, waker, .. } = &mut *state;
++        let Some(active) = lease.as_mut().filter(|lease| lease.generation == self.generation) else {
++            return;
++        };
++        let Some(io) = connection.as_mut() else { return; };
++        if active.waker.as_ref().is_none_or(|waker| !waker.will_wake(cx.waker())) {
++            active.waker = Some(cx.waker().clone());
++        }
++        if Pin::new(io).poll(cx).is_ready() {
++            *connection = None;
++            if let Some(owner) = waker {
++                owner.wake_by_ref();
++            }
++        }
++    }
++}
++
++impl Drop for InlineOriginLease {
++    fn drop(&mut self) {
++        let mut state = self.driver.state.lock().unwrap();
++        if state.lease.as_ref().is_some_and(|lease| lease.generation == self.generation) {
++            state.lease = None;
++            if let Some(owner) = &state.waker {
++                owner.wake_by_ref();
++            }
++        }
++    }
+ }
+ 
+ impl UpstreamDriver {
+-    fn start(connection: Connection<TcpStream, Bytes>) -> Arc<Self> {
++    fn start(connection: Connection<TcpStream, Bytes>, inline_origin: bool) -> Arc<Self> {
+         let handle = Arc::new(Self {
+-            state: SyncMutex::new(DriverState { connection: Some(connection), waker: None }),
++            state: SyncMutex::new(DriverState {
++                connection: Some(connection), waker: None, lease: None, generation: 0,
++            }),
++            inline_origin,
+             write_only_flush: std::env::var_os("CADDY_SE_EXPERIMENT_UPSTREAM_FLUSH")
+                 .is_some_and(|mode| mode == "1"),
+         });
+@@ -101,6 +176,11 @@
+                 let mut state = owner.state.lock().unwrap();
+                 if state.waker.as_ref().is_none_or(|waker| !waker.will_wake(cx.waker())) {
+                     state.waker = Some(cx.waker().clone());
++                }
++                if state.connection.is_some()
++                    && state.lease.as_ref().is_some_and(|lease| lease.waker.is_some())
++                {
++                    return Poll::Pending;
+                 }
+                 let Some(connection) = &mut state.connection else {
+                     state.waker = None;
+@@ -118,12 +198,24 @@
+         handle
+     }
+ 
++    fn resume_background(&self) {
++        if !self.inline_origin {
++            return;
++        }
++        let mut state = self.state.lock().unwrap();
++        if state.lease.take().is_some() {
++            if let Some(owner) = &state.waker {
++                owner.wake_by_ref();
++            }
++        }
++    }
++
+     fn drive_ready(&self) {
+         let Ok(mut state) = self.state.try_lock() else { return; };
+-        let DriverState { connection, waker } = &mut *state;
+-        let (Some(io), Some(owner)) = (connection.as_mut(), waker.as_ref()) else { return; };
+-        // Keep pending I/O registered with the connection owner. That task
+-        // remains responsible for progress after this best-effort poll.
++        let DriverState { connection, waker, lease, .. } = &mut *state;
++        let active_waker = lease.as_ref().and_then(|lease| lease.waker.as_ref()).or(waker.as_ref());
++        let (Some(io), Some(owner)) = (connection.as_mut(), active_waker) else { return; };
++        // Keep pending I/O registered with the task that owns the next full poll.
+         let mut cx = Context::from_waker(owner);
+         let flushed = self.write_only_flush.then(|| {
+             io.try_poll_stream_writes(&mut cx, |socket, cx| {
+@@ -140,12 +232,19 @@
+         if finished {
+             *connection = None;
+             owner.wake_by_ref();
++            if lease.is_some() {
++                if let Some(background) = waker {
++                    background.wake_by_ref();
++                }
++            }
+         }
+     }
+ }
+ 
+ impl DirectH2 {
+     pub fn new(address: SocketAddrV4, eager_upload: bool) -> Self {
++        let inline_origin = eager_upload && std::env::var_os("CADDY_SE_EXPERIMENT_XHTTP_INLINE_ORIGIN")
++            .is_some_and(|mode| mode == "1");
+         let promote_receive_window = eager_upload && std::env::var("CADDY_SE_EXPERIMENT_STREAM_WINDOW")
+             .is_ok_and(|value| value == "1");
+         let batch_origin_credit = eager_upload.then(|| {
+@@ -167,6 +266,7 @@
+             address,
+             cached,
+             eager_upload,
++            inline_origin,
+             promote_receive_window,
+             batch_origin_credit,
+             packet_http1,
+@@ -184,7 +284,7 @@
+             .handshake(socket)
+             .await?;
+         let driver = if self.eager_upload {
+-            Some(UpstreamDriver::start(connection))
++            Some(UpstreamDriver::start(connection, self.inline_origin))
+         } else {
+             tokio::spawn(async move {
+                 let _ = connection.await;
+@@ -240,10 +340,11 @@
+                     {
+                         return http1.send(request, data).await;
+                     }
+-                    let mut sender = match held_peer {
+-                        Some(peer) => peer.sender,
+-                        None => self.ready(cache).await?.sender,
++                    let peer = match held_peer {
++                        Some(peer) => peer,
++                        None => self.ready(cache).await?,
+                     };
++                    let (mut sender, _) = peer.into_request_parts();
+                     let response = sender.send_complete_request(request, Some(data))?;
+                     return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));
+                 }
+@@ -252,10 +353,11 @@
+             },
+             frame => frame,
+         };
+-        let Peer { sender: mut request_sender, driver } = match held_peer {
++        let peer = match held_peer {
+             Some(peer) => peer,
+             None => self.ready(cache).await?,
+         };
++        let (mut request_sender, driver) = peer.into_request_parts();
+         if first_frame.is_none() && inbound.is_end_stream() {
+             let response = request_sender.send_complete_request(request, None)?;
+             return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));
+@@ -271,6 +373,11 @@
+         }
+ 
+         let driver = if deferred_upload.is_some() { driver } else { None };
++        let inline_origin = if self.inline_origin && long_xhttp_post {
++            driver.clone().map(InlineOrigin)
++        } else {
++            None
++        };
+         let mut upload = Box::pin(forward_body_from(inbound, stream, None, None, move || {
+             if let Some(driver) = &driver {
+                 driver.drive_ready();
+@@ -294,6 +401,12 @@
+                 (response.await?, None)
+             }
+         };
++        if let Some(candidate) = inline_origin {
++            // A second request restores the background driver before sending HEADERS.
++            if request_sender.num_active_streams() == 1 && !response.body().is_end_stream() {
++                response.extensions_mut().insert(candidate);
++            }
++        }
+         if long_xhttp_post {
+             let receive = response.body_mut();
+             if self.promote_receive_window {
+@@ -637,3 +750,80 @@
+         }).await.unwrap();
+     }
+ }
++
++
++#[cfg(test)]
++mod inline_origin_tests {
++    use super::*;
++    use tokio::net::TcpListener;
++
++    #[tokio::test]
++    async fn inline_origin_returns_to_background_when_a_peer_is_reused() {
++        timeout(Duration::from_secs(3), async {
++            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
++            let address = listener.local_addr().unwrap();
++            let server = tokio::spawn(async move {
++                let (socket, _) = listener.accept().await.unwrap();
++                let mut connection = h2::server::handshake(socket).await.unwrap();
++                while let Some(request) = connection.accept().await {
++                    let (request, mut response) = request.unwrap();
++                    tokio::spawn(async move {
++                        let mut inbound = request.into_body();
++                        let mut outgoing = response.send_response(Response::new(()), false).unwrap();
++                        while let Some(data) = inbound.data().await {
++                            let data = data.unwrap();
++                            inbound.flow_control().release_capacity(data.len()).unwrap();
++                            let end = inbound.is_end_stream();
++                            outgoing.send_data(data, end).unwrap();
++                            if end {
++                                return;
++                            }
++                        }
++                    });
++                }
++            });
++            let socket = TcpStream::connect(address).await.unwrap();
++            let (sender, connection) = h2::client::handshake(socket).await.unwrap();
++            let driver = UpstreamDriver::start(connection, true);
++            let mut sender = sender.ready().await.unwrap();
++            let request = || Request::post("http://example.test/transport.js/id").body(()).unwrap();
++
++            let (first_response, mut first_send) = sender.send_request(request(), false).unwrap();
++            let mut first_body = first_response.await.unwrap().into_body();
++            assert_eq!(sender.num_active_streams(), 1);
++            let mut lease = InlineOrigin(driver.clone()).claim().unwrap();
++            assert!(InlineOrigin(driver.clone()).claim().is_none());
++
++            first_send.send_data(Bytes::from_static(b"first"), false).unwrap();
++            {
++                let mut data = std::pin::pin!(first_body.data());
++                let item = poll_fn(|cx| {
++                    lease.poll(cx);
++                    data.as_mut().poll(cx)
++                }).await.unwrap().unwrap();
++                assert_eq!(&item[..], b"first");
++            }
++
++            let peer = Peer { sender: sender.ready().await.unwrap(), driver: Some(driver.clone()) };
++            let (mut sender, returned_driver) = peer.into_request_parts();
++            assert!(returned_driver.is_some());
++            assert!(driver.state.lock().unwrap().lease.is_none());
++
++            let (second_response, mut second_send) = sender.send_request(request(), false).unwrap();
++            second_send.send_data(Bytes::from_static(b"second"), true).unwrap();
++            let mut second_body = second_response.await.unwrap().into_body();
++            assert_eq!(&second_body.data().await.unwrap().unwrap()[..], b"second");
++            assert!(second_body.data().await.is_none());
++
++            let live = InlineOrigin(driver.clone()).claim().unwrap();
++            drop(lease);
++            assert!(driver.state.lock().unwrap().lease.is_some());
++            drop(live);
++            assert!(driver.state.lock().unwrap().lease.is_none());
++            first_send.send_data(Bytes::from_static(b"done"), true).unwrap();
++            assert_eq!(&first_body.data().await.unwrap().unwrap()[..], b"done");
++            assert!(first_body.data().await.is_none());
++            server.abort();
++        }).await.unwrap();
++    }
++}
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -168,12 +168,14 @@
+             }
+         }
+     };
+-    if let Some(upstream) = &mut upstream {
++    if upstream.is_some() {
+         // Drive control frames and the opposite direction even while one body
+         // is waiting for its downstream flow-control window.
+         let mut exchange = std::pin::pin!(exchange);
+         poll_fn(|cx| {
+-            upstream.poll(cx);
++            if upstream.as_mut().is_some_and(|driver| driver.poll(cx).is_ready()) {
++                upstream = None;
++            }
+             exchange.as_mut().poll(cx)
+         }).await;
+     } else {
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -129,13 +129,13 @@
+ }
+ 
+ impl InlineOriginLease {
+-    pub(crate) fn poll(&mut self, cx: &mut Context<'_>) {
++    pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+         let mut state = self.driver.state.lock().unwrap();
+         let DriverState { connection, lease, waker, .. } = &mut *state;
+         let Some(active) = lease.as_mut().filter(|lease| lease.generation == self.generation) else {
+-            return;
+-        };
+-        let Some(io) = connection.as_mut() else { return; };
++            return Poll::Ready(());
++        };
++        let Some(io) = connection.as_mut() else { return Poll::Ready(()); };
+         if active.waker.as_ref().is_none_or(|waker| !waker.will_wake(cx.waker())) {
+             active.waker = Some(cx.waker().clone());
+         }
+@@ -144,6 +144,9 @@
+             if let Some(owner) = waker {
+                 owner.wake_by_ref();
+             }
++            Poll::Ready(())
++        } else {
++            Poll::Pending
+         }
+     }
+ }
+@@ -798,7 +801,7 @@
+             {
+                 let mut data = std::pin::pin!(first_body.data());
+                 let item = poll_fn(|cx| {
+-                    lease.poll(cx);
++                    assert!(lease.poll(cx).is_pending());
+                     data.as_mut().poll(cx)
+                 }).await.unwrap().unwrap();
+                 assert_eq!(&item[..], b"first");
+@@ -808,6 +811,10 @@
+             let (mut sender, returned_driver) = peer.into_request_parts();
+             assert!(returned_driver.is_some());
+             assert!(driver.state.lock().unwrap().lease.is_none());
++            poll_fn(|cx| {
++                assert!(lease.poll(cx).is_ready());
++                Poll::Ready(())
++            }).await;
+ 
+             let (second_response, mut second_send) = sender.send_request(request(), false).unwrap();
+             second_send.send_data(Bytes::from_static(b"second"), true).unwrap();
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -1,6 +1,7 @@
+ use super::{Body, BoxError, Endpoint};
+ use bytes::Bytes;
+ use crate::front::UseH2ForPacket;
++use crate::packet_origin::InlinePacketPool;
+ use h2::{Reason, RecvStream, SendStream, client::{Connection, SendRequest}};
+ use http_body::{Body as HttpBody, Frame, SizeHint};
+ use http_body_util::{BodyExt, Full};
+@@ -55,9 +56,14 @@
+ }
+ 
+ struct PacketHttp1 {
+-    client: Client<Endpoint, Full<Bytes>>,
++    client: PacketClient,
+     authority: http::uri::Authority,
+     skip_h2_ready: bool,
++}
++
++enum PacketClient {
++    Legacy(Client<Endpoint, Full<Bytes>>),
++    Inline(Arc<InlinePacketPool>),
+ }
+ 
+ #[derive(Default)]
+@@ -427,12 +433,18 @@
+ 
+ impl PacketHttp1 {
+     fn new(address: SocketAddrV4, skip_h2_ready: bool) -> Self {
+-        let client = Client::builder(TokioExecutor::new())
+-            .pool_timer(TokioTimer::new())
+-            .pool_idle_timeout(Duration::from_secs(120))
+-            .pool_max_idle_per_host(8)
+-            .retry_canceled_requests(false)
+-            .build(Endpoint(address));
++        let client = if std::env::var_os("CADDY_SE_EXPERIMENT_PACKET_H1_INLINE")
++            .is_some_and(|mode| mode == "1")
++        {
++            PacketClient::Inline(InlinePacketPool::new(address))
++        } else {
++            PacketClient::Legacy(Client::builder(TokioExecutor::new())
++                .pool_timer(TokioTimer::new())
++                .pool_idle_timeout(Duration::from_secs(120))
++                .pool_max_idle_per_host(8)
++                .retry_canceled_requests(false)
++                .build(Endpoint(address)))
++        };
+         Self {
+             client,
+             authority: address.to_string().parse().expect("valid IPv4 endpoint"),
+@@ -455,12 +467,23 @@
+         let host = http::HeaderValue::from_str(
+             uri.authority.as_ref().expect("eligible packet has authority").as_str(),
+         )?;
+-        // Use the fixed endpoint as the pool key, while preserving the host seen by Xray.
+-        uri.authority = Some(self.authority.clone());
+-        *request.uri_mut() = http::Uri::from_parts(uri)?;
+         *request.version_mut() = http::Version::HTTP_11;
+         request.headers_mut().insert(http::header::HOST, host);
+-        let response = self.client.request(request.map(|()| Full::new(data))).await?;
++        let mut request = request.map(|()| Full::new(data));
++        let response = match &self.client {
++            PacketClient::Legacy(client) => {
++                // Use the fixed endpoint as the pool key, preserving the original Host.
++                uri.authority = Some(self.authority.clone());
++                *request.uri_mut() = http::Uri::from_parts(uri)?;
++                client.request(request).await?
++            }
++            PacketClient::Inline(pool) => {
++                // The directly connected HTTP/1 sender uses origin-form.
++                let path = uri.path_and_query.as_ref().map_or("/", |path| path.as_str());
++                *request.uri_mut() = path.parse()?;
++                pool.request(request).await?
++            }
++        };
+         Ok(response.map(Body::Incoming))
+     }
+ }
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -1,6 +1,7 @@
+ mod direct;
+ mod front;
+ mod tail_clock;
++mod packet_origin;
+ 
+ use bytes::Bytes;
+ use direct::{DirectH2, Downstream, UploadFuture};

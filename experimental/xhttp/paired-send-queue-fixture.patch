@@ -1,0 +1,50 @@
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -738,6 +738,47 @@
+     }
+ 
+     #[tokio::test(flavor = "current_thread")]
++    async fn fragmented_client_data_is_preserved_when_the_socket_blocks() {
++        let (client_io, server_io) = tokio::io::duplex(96);
++        let (mut client, connection) = h2::client::handshake(client_io).await.unwrap();
++        let sending = tokio::spawn(connection);
++        let (confirm_response, client_confirmed) = tokio::sync::oneshot::channel();
++        let receiving = tokio::spawn(async move {
++            let mut connection = h2::server::handshake(server_io).await.unwrap();
++            let (request, mut response) = connection.accept().await.unwrap().unwrap();
++            let mut body = request.into_body();
++            let mut received = Vec::new();
++            while let Some(data) = tokio::select! {
++                biased;
++                item = body.data() => item,
++                other = connection.accept() => panic!("unexpected stream: {other:?}"),
++            } {
++                let data = data.unwrap();
++                body.flow_control().release_capacity(data.len()).unwrap();
++                received.extend_from_slice(&data);
++            }
++            response.send_response(Response::new(()), true).unwrap();
++            tokio::select! {
++                confirmed = client_confirmed => confirmed.unwrap(),
++                other = connection.accept() => panic!("unexpected stream: {other:?}"),
++            }
++            received
++        });
++
++        timeout(Duration::from_secs(3), async {
++            let request = Request::builder().method("POST").uri("http://origin/stream")
++                .body(()).unwrap();
++            let (response, mut stream) = client.send_request(request, false).unwrap();
++            let data = Bytes::from((0..40000).map(|pos| (pos % 251) as u8).collect::<Vec<_>>());
++            stream.send_data(data.clone(), true).unwrap();
++            assert_eq!(response.await.unwrap().status(), http::StatusCode::OK);
++            confirm_response.send(()).unwrap();
++            assert_eq!(receiving.await.unwrap(), data.as_ref());
++        }).await.unwrap();
++        sending.abort();
++    }
++
++    #[tokio::test(flavor = "current_thread")]
+     async fn client_write_queue_reopens_a_pending_stream_after_the_first_closes() {
+         let (client_io, server_io) = tokio::io::duplex(8192);
+         let (mut client, connection) = h2::client::Builder::new()

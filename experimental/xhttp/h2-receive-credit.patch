@@ -1,0 +1,104 @@
+--- a/h2/src/share.rs
++++ b/h2/src/share.rs
+@@ -423,6 +423,15 @@
+         self.inner.inner.poll_data(cx).map_err(Into::into)
+     }
+
++    /// Poll DATA, release its receive credit, and report whether it was final.
++    #[doc(hidden)]
++    pub fn poll_data_and_release(
++        &mut self,
++        cx: &mut Context<'_>,
++    ) -> Poll<Option<Result<(Bytes, bool), crate::Error>>> {
++        self.inner.inner.poll_data_and_release(cx)
++    }
++
+     #[doc(hidden)]
+     pub fn poll_trailers(
+         &mut self,
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -1550,6 +1550,34 @@
+             })
+     }
+
++    pub fn poll_data_and_release(
++        &mut self,
++        cx: &Context,
++    ) -> Poll<Option<Result<(Bytes, bool), crate::Error>>> {
++        let mut me = self.inner.lock().unwrap();
++        let me = &mut *me;
++        let mut stream = me.store.resolve(self.key);
++        match std::task::ready!(me.actions.recv.poll_data(cx, &mut stream)) {
++            Some(Ok(data)) => {
++                let len = data.payload.len();
++                if data.is_budgeted {
++                    me.counts.release_data_frame(len);
++                }
++                if let Err(error) = me.actions.recv.release_capacity(
++                    len as WindowSize,
++                    &mut stream,
++                    &mut me.actions.task,
++                ) {
++                    return Poll::Ready(Some(Err(error.into())));
++                }
++                let end = me.actions.recv.is_end_stream(&stream);
++                Poll::Ready(Some(Ok((data.payload, end))))
++            }
++            Some(Err(error)) => Poll::Ready(Some(Err(error.into()))),
++            None => Poll::Ready(None),
++        }
++    }
++
+     pub fn poll_trailers(&mut self, cx: &Context) -> Poll<Option<Result<HeaderMap, proto::Error>>> {
+         let mut me = self.inner.lock().unwrap();
+         let me = &mut *me;
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -178,17 +178,18 @@
+     source: RecvStream,
+     upload: Option<JoinHandle<Result<(), BoxError>>>,
+     data_done: bool,
++    finished: bool,
+ }
+
+ impl Downstream {
+     pub fn new(source: RecvStream, upload: Option<JoinHandle<Result<(), BoxError>>>) -> Self {
+-        Self { source, upload, data_done: false }
++        Self { source, upload, data_done: false, finished: false }
+     }
+ }
+
+ impl Drop for Downstream {
+     fn drop(&mut self) {
+-        if !self.source.is_end_stream() {
++        if !self.is_end_stream() {
+             if let Some(upload) = &self.upload {
+                 // The downstream dropped an unfinished response.
+                 upload.abort();
+@@ -202,10 +203,13 @@
+     type Error = BoxError;
+
+     fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
++        if self.finished {
++            return Poll::Ready(None);
++        }
+         if !self.data_done {
+-            match std::task::ready!(self.source.poll_data(cx)) {
+-                Some(Ok(data)) => {
+-                    self.source.flow_control().release_capacity(data.len())?;
++            match std::task::ready!(self.source.poll_data_and_release(cx)) {
++                Some(Ok((data, end))) => {
++                    self.finished = end;
+                     return Poll::Ready(Some(Ok(Frame::data(data))));
+                 }
+                 Some(Err(error)) => return Poll::Ready(Some(Err(error.into()))),
+@@ -220,7 +224,7 @@
+     }
+
+     fn is_end_stream(&self) -> bool {
+-        self.source.is_end_stream()
++        self.finished || self.source.is_end_stream()
+     }
+
+     fn size_hint(&self) -> SizeHint {

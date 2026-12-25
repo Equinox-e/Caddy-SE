@@ -1,0 +1,53 @@
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -116,6 +116,7 @@
+ pub(crate) struct InlineOriginLease {
+     driver: Arc<UpstreamDriver>,
+     generation: u64,
++    needs_full_poll: bool,
+ }
+ 
+ impl InlineOrigin {
+@@ -130,7 +131,7 @@
+             state.lease = Some(InlineLeaseState { generation, waker: None });
+             generation
+         };
+-        Some(InlineOriginLease { driver: self.0, generation })
++        Some(InlineOriginLease { driver: self.0, generation, needs_full_poll: true })
+     }
+ }
+ 
+@@ -142,10 +143,31 @@
+             return Poll::Ready(());
+         };
+         let Some(io) = connection.as_mut() else { return Poll::Ready(()); };
+-        if active.waker.as_ref().is_none_or(|waker| !waker.will_wake(cx.waker())) {
++        static LEASE_WRITE_ONLY: LazyLock<bool> = LazyLock::new(|| {
++            std::env::var_os("CADDY_SE_EXPERIMENT_XHTTP_LEASE_WRITE_ONLY").is_some_and(|mode| mode == "1")
++        });
++        let same_reader = active.waker.as_ref().is_some_and(|waker| waker.will_wake(cx.waker()));
++        if !same_reader {
+             active.waker = Some(cx.waker().clone());
+         }
+-        if Pin::new(io).poll(cx).is_ready() {
++
++        // Preserve the registered reader. Alternate with a full poll to process
++        // connection maintenance, and use a full poll immediately on new input.
++        let try_write_only = *LEASE_WRITE_ONLY && same_reader && !self.needs_full_poll
++            && tokio::task::coop::has_budget_remaining();
++        let write_poll = try_write_only.then(|| io.try_poll_stream_writes(cx, |socket, cx| {
++            socket.poll_read_ready(cx).is_pending()
++        }));
++        if matches!(write_poll, Some(Ok(true))) {
++            self.needs_full_poll = true;
++            static REPORTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
++            if !REPORTED.load(Ordering::Relaxed) && !REPORTED.swap(true, Ordering::Relaxed) {
++                eprintln!("used a write-only poll for a leased XHTTP origin");
++            }
++            return Poll::Pending;
++        }
++        self.needs_full_poll = false;
++        if matches!(write_poll, Some(Err(_))) || Pin::new(io).poll(cx).is_ready() {
+             *connection = None;
+             if let Some(owner) = waker {
+                 owner.wake_by_ref();

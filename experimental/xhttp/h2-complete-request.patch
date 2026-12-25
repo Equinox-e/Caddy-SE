@@ -1,0 +1,119 @@
+--- a/h2/src/client.rs
++++ b/h2/src/client.rs
+@@ -520,10 +520,10 @@
+         end_of_stream: bool,
+     ) -> Result<(ResponseFuture, SendStream<B>), crate::Error> {
+         self.inner
+-            .send_request(request, end_of_stream, self.pending.as_ref())
++            .send_request(request, end_of_stream, self.pending.as_ref(), None)
+             .map_err(Into::into)
+             .map(|(stream, is_full)| {
+-                if stream.is_pending_open() && is_full {
++                if is_full && stream.is_pending_open() {
+                     // Only prevent sending another request when the request queue
+                     // is not full.
+                     self.pending = Some(stream.clone_to_opaque());
+@@ -538,6 +538,25 @@
+ 
+                 (response, stream)
+             })
++    }
++
++    /// Queue HEADERS and optional final DATA, returning only a response handle.
++    #[doc(hidden)]
++    pub fn send_complete_request(
++        &mut self,
++        request: Request<()>,
++        data: Option<B>,
++    ) -> Result<ResponseFuture, crate::Error> {
++        let (stream, is_full) = self
++            .inner
++            .send_request(request, data.is_none(), self.pending.as_ref(), data)?;
++        if is_full && stream.is_pending_open() {
++            self.pending = Some(stream.clone_to_opaque());
++        }
++        Ok(ResponseFuture {
++            inner: stream.into_opaque(),
++            push_promise_consumed: false,
++        })
+     }
+ 
+     /// Returns whether the [extended CONNECT protocol][1] is enabled or not.
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -267,9 +267,14 @@
+         mut request: Request<()>,
+         end_of_stream: bool,
+         pending: Option<&OpaqueStreamRef>,
++        final_data: Option<B>,
+     ) -> Result<(StreamRef<B>, bool), SendError> {
+         use super::stream::ContentLength;
+         use http::Method;
++
++        if final_data.as_ref().is_some_and(|data| data.remaining() > 16 * 1024) {
++            return Err(UserError::PayloadTooBig.into());
++        }
+ 
+         let protocol = request.extensions_mut().remove::<Protocol>();
+ 
+@@ -339,6 +344,16 @@
+             stream.unlink();
+             stream.remove();
+             return Err(err.into());
++        }
++
++        if let Some(data) = final_data {
++            let mut frame = frame::Data::new(stream.id, data);
++            frame.set_end_stream(true);
++            let key = stream.key();
++            me.counts.transition(stream, |counts, stream| {
++                me.actions.send.send_data(frame, send_buffer, stream, counts, &mut me.actions.task)
++            })?;
++            stream = me.store.resolve(key);
+         }
+ 
+         // Given that the stream has been initialized, it should not be in the
+@@ -1198,6 +1213,10 @@
+ // ===== impl StreamRef =====
+ 
+ impl<B> StreamRef<B> {
++    pub fn into_opaque(self) -> OpaqueStreamRef {
++        self.opaque
++    }
++
+     pub fn send_data(&mut self, data: B, end_stream: bool) -> Result<(), UserError>
+     where
+         B: Buf,
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -73,11 +73,27 @@
+         } else {
+             None
+         };
+-        let end = first_frame.is_none() && inbound.is_end_stream();
+-        let (response, mut stream) = request_sender.send_request(Request::from_parts(parts, ()), end)?;
++        let request = Request::from_parts(parts, ());
++        let first_frame = match first_frame {
++            Some(frame) if inbound.is_end_stream() => match frame.into_data() {
++                Ok(data) if data.len() <= PACKET_FRAME_LIMIT => {
++                    let response = request_sender.send_complete_request(request, Some(data))?;
++                    return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));
++                }
++                Ok(data) => Some(Frame::data(data)),
++                Err(frame) => Some(frame),
++            },
++            frame => frame,
++        };
++        if first_frame.is_none() && inbound.is_end_stream() {
++            let response = request_sender.send_complete_request(request, None)?;
++            return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));
++        }
++
++        let (response, mut stream) = request_sender.send_request(request, false)?;
+         let done = match first_frame {
+             Some(frame) => send_packet_frame(&mut stream, frame, inbound.is_end_stream()).await?,
+-            None => end,
++            None => false,
+         };
+         if done {
+             return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));

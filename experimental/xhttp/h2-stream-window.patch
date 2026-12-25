@@ -1,0 +1,16 @@
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -44,4 +44,5 @@
+         let (sender, connection) = h2::client::Builder::new()
+             .initial_connection_window_size(CONNECTION_WINDOW)
++            .initial_window_size(CONNECTION_WINDOW / 4)
+             .handshake(socket)
+             .await?;
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -144,4 +144,5 @@
+     let mut connection = h2::server::Builder::new()
+         .initial_connection_window_size(CONNECTION_WINDOW)
++        .initial_window_size(CONNECTION_WINDOW / 4)
+         .handshake(socket).await?;
+     let mut first = std::pin::pin!(None);

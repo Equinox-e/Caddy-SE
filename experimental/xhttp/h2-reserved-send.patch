@@ -1,0 +1,66 @@
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -1459,6 +1459,32 @@
+     }
+ }
+ 
++impl StreamRef<Bytes> {
++    pub fn try_send_reserved(&mut self, data: &mut Bytes, end_stream: bool) -> Result<bool, UserError> {
++        if data.len() > proto::MAX_WINDOW_SIZE as usize {
++            return Err(UserError::PayloadTooBig);
++        }
++        let length = data.len() as WindowSize;
++        let mut me = self.opaque.inner.lock().unwrap();
++        let me = &mut *me;
++        let mut stream = me.store.resolve(self.opaque.key);
++        let actions = &mut me.actions;
++
++        actions.send.reserve_capacity(length, &mut stream, &mut me.counts);
++        if actions.send.capacity(&mut stream) < length {
++            return Ok(false);
++        }
++
++        let mut frame = frame::Data::new(stream.id, std::mem::take(data));
++        frame.set_end_stream(end_stream);
++        let mut send_buffer = self.send_buffer.inner.lock().unwrap();
++        me.counts.transition(stream, |counts, stream| {
++            actions.send.send_data(frame, &mut send_buffer, stream, counts, &mut actions.task)
++        })?;
++        Ok(true)
++    }
++}
++
+ impl<B> Clone for StreamRef<B> {
+     fn clone(&self) -> Self {
+         StreamRef {
+--- a/h2/src/share.rs
++++ b/h2/src/share.rs
+@@ -403,6 +403,15 @@
+ }
+ // ===== impl RecvStream =====
+ 
++impl SendStream<Bytes> {
++    /// Reserve capacity and send a complete frame if capacity is available.
++    /// Otherwise leave the data intact and keep the reservation for the caller.
++    #[doc(hidden)]
++    pub fn try_send_reserved(&mut self, data: &mut Bytes, end_stream: bool) -> Result<bool, crate::Error> {
++        self.inner.try_send_reserved(data, end_stream).map_err(Into::into)
++    }
++}
++
+ impl RecvStream {
+     pub(crate) fn new(inner: FlowControl) -> Self {
+         RecvStream { inner }
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -132,7 +132,9 @@
+     if chunk.is_empty() {
+         return Ok(());
+     }
+-    stream.reserve_capacity(chunk.len());
++    if stream.try_send_reserved(&mut chunk, end)? {
++        return Ok(());
++    }
+     while !chunk.is_empty() {
+         let mut available = stream.capacity();
+         while available == 0 {

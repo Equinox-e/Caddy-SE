@@ -1,0 +1,169 @@
+--- a/h2/src/hpack/huffman/decode.rs
++++ b/h2/src/hpack/huffman/decode.rs
+@@ -16,6 +16,8 @@
+ use crate::hpack::DecoderError;
+ 
+ use bytes::BytesMut;
++use core::mem::MaybeUninit;
++use std::sync::LazyLock;
+ 
+ // DECODE_TABLE (in the generated `table.rs`) is a series of 256-entry
+ // tables, walked one input byte at a time. A leaf entry (BRANCH bit clear)
+@@ -100,7 +102,7 @@
+ fn decode_code_slow(
+     acc: &mut u64,
+     bits: &mut usize,
+-    dst: &mut [u8],
++    dst: &mut [MaybeUninit<u8>],
+     o: &mut usize,
+ ) -> Result<(), DecoderError> {
+     let mut table = 0;
+@@ -111,7 +113,7 @@
+             if used > *bits {
+                 return Err(DecoderError::InvalidHuffmanCode);
+             }
+-            dst[*o] = e as u8;
++            dst[*o].write(e as u8);
+             *o += 1;
+             *acc <<= used;
+             *bits -= used;
+@@ -131,6 +133,17 @@
+ 
+ // Decodes a Huffman encoded string into the provided buffer.
+ pub fn decode(src: &[u8], buf: &mut BytesMut) -> Result<BytesMut, DecoderError> {
++    static SKIP_OUTPUT_ZEROING: LazyLock<bool> = LazyLock::new(|| {
++        std::env::var_os("CADDY_SE_EXPERIMENT_HPACK_OUTPUT").is_some_and(|mode| mode == "1")
++    });
++    decode_output(src, buf, *SKIP_OUTPUT_ZEROING)
++}
++
++fn decode_output(
++    src: &[u8],
++    buf: &mut BytesMut,
++    skip_output_zeroing: bool,
++) -> Result<BytesMut, DecoderError> {
+     let len = src.len();
+     let base_len = buf.len();
+ 
+@@ -138,8 +151,14 @@
+     // so `len` input bytes can't decode to more than `len * 8 / 5` output
+     // bytes. One more byte covers the fast path always writing two bytes
+     // even when it decoded only one symbol.
+-    buf.resize(base_len + len * 8 / 5 + 1, 0);
+-    let dst = &mut buf[base_len..];
++    let output_bound = len * 8 / 5 + 1;
++    if skip_output_zeroing {
++        buf.reserve(output_bound);
++    } else {
++        buf.resize(base_len + output_bound, 0);
++        buf.truncate(base_len);
++    }
++    let dst = &mut buf.spare_capacity_mut()[..output_bound];
+     let mut o = 0;
+ 
+     let mut acc: u64 = 0;
+@@ -179,8 +198,9 @@
+                 continue;
+             }
+             let consumed = (entry >> 24) as usize;
+-            dst[o] = entry as u8;
+-            dst[o + 1] = (entry >> 8) as u8;
++            let pair = &mut dst[o..o + 2];
++            pair[0].write(entry as u8);
++            pair[1].write((entry >> 8) as u8);
+             o += count as usize;
+             acc <<= consumed;
+             bits -= consumed;
+@@ -201,7 +221,11 @@
+         decode_code_slow(&mut acc, &mut bits, dst, &mut o)?;
+     }
+ 
+-    buf.truncate(base_len + o);
++    // Each successful step writes every byte by which it advances o.
++    // The speculative second byte of a single-symbol lookup is outside
++    // the committed length unless overwritten by a subsequent decode.
++    // On error the original initialized length is preserved.
++    unsafe { buf.set_len(base_len + o) };
+     Ok(buf.split())
+ }
+ 
+@@ -286,6 +310,79 @@
+     }
+ 
+     #[test]
++    fn output_reservation_matches_initialized_output() {
++        use crate::hpack::huffman::encode;
++
++        let mut rng = StdRng::seed_from_u64(0x7365_6870_6163_6b);
++        for size in [0, 1, 2, 7, 8, 15, 16, 31, 32, 63, 64, 128, 255, 512, 4096] {
++            for _ in 0..16 {
++                let plain: Vec<u8> = (0..size).map(|_| rng.gen()).collect();
++                let mut encoded = BytesMut::new();
++                encode(&plain, &mut encoded);
++                for skip_zeroing in [false, true] {
++                    let mut scratch = BytesMut::with_capacity(size + 5);
++                    scratch.extend_from_slice(b"head");
++                    let decoded = decode_output(&encoded, &mut scratch, skip_zeroing).unwrap();
++                    assert_eq!(&decoded[..4], b"head");
++                    assert_eq!(&decoded[4..], &plain);
++                    assert!(scratch.is_empty());
++                }
++            }
++        }
++        let mut scratch = BytesMut::from(&b"head"[..]);
++        assert_eq!(
++            decode_output(&[0xff], &mut scratch, true),
++            Err(DecoderError::InvalidHuffmanCode),
++        );
++        assert_eq!(&scratch[..], b"head");
++    }
++
++    #[test]
++    #[ignore = "runs the isolated decode throughput comparison"]
++    fn output_reservation_timing() {
++        use crate::hpack::huffman::encode;
++        use std::{hint::black_box, time::Instant};
++
++        let mut rng = StdRng::seed_from_u64(0x7868_7474_702d_6765);
++        let mut values: Vec<Vec<u8>> = (0..2048)
++            .map(|index| format!("/transport.js/{:032x}/{index}", rng.gen::<u128>()).into_bytes())
++            .collect();
++        values.extend((0..2048).map(|index| {
++            ["localhost:443", "application/octet-stream", "application/grpc", "no-store",
++             "identity", "16494", "keep-alive", "gzip, br"][index % 8].as_bytes().to_vec()
++        }));
++        let fixtures: Vec<BytesMut> = values.iter().map(|value| {
++            let mut encoded = BytesMut::new();
++            encode(value, &mut encoded);
++            encoded
++        }).collect();
++
++        let time = |mode: bool, repeat: usize| {
++            let mut scratch = BytesMut::with_capacity(4096);
++            let start = Instant::now();
++            let mut checksum = 0usize;
++            for _ in 0..repeat {
++                for input in &fixtures {
++                    let value = decode_output(black_box(input), &mut scratch, black_box(mode)).unwrap();
++                    checksum += black_box(value.len());
++                }
++            }
++            assert_eq!(checksum, values.iter().map(Vec::len).sum::<usize>() * repeat);
++            start.elapsed().as_nanos()
++        };
++        let _ = time(false, 128);
++        let _ = time(true, 128);
++        for pair in 0..8 {
++            let first = pair % 2 == 0;
++            let order = if first { "reserve-first" } else { "zero-first" };
++            let a = time(first, 192);
++            let b = time(!first, 192);
++            let (reserve, zero) = if first { (a, b) } else { (b, a) };
++            println!("HPACK pair={pair} order={order} reserve_ns={reserve} zero_ns={zero}");
++        }
++    }
++
++    #[test]
+     fn rejects_eos_and_invalid_padding() {
+         assert_eq!(decode(&[0xff]), Err(DecoderError::InvalidHuffmanCode));
+         assert_eq!(

@@ -1,0 +1,134 @@
+--- a/h2/src/client.rs
++++ b/h2/src/client.rs
+@@ -523,7 +523,7 @@
+             .send_request(request, end_of_stream, self.pending.as_ref())
+             .map_err(Into::into)
+             .map(|(stream, is_full)| {
+-                if stream.is_pending_open() && is_full {
++                if is_full && stream.is_pending_open() {
+                     // Only prevent sending another request when the request queue
+                     // is not full.
+                     self.pending = Some(stream.clone_to_opaque());
+@@ -538,6 +538,22 @@
+
+                 (response, stream)
+             })
++    }
++
++    /// Send HEADERS with END_STREAM, returning only the response handle.
++    #[doc(hidden)]
++    pub fn send_request_end(
++        &mut self,
++        request: Request<()>,
++    ) -> Result<ResponseFuture, crate::Error> {
++        let (stream, is_full) = self.inner.send_request(request, true, self.pending.as_ref())?;
++        if is_full && stream.is_pending_open() {
++            self.pending = Some(stream.clone_to_opaque());
++        }
++        Ok(ResponseFuture {
++            inner: stream.into_opaque(),
++            push_promise_consumed: false,
++        })
+     }
+
+     /// Returns whether the [extended CONNECT protocol][1] is enabled or not.
+--- a/h2/src/server.rs
++++ b/h2/src/server.rs
+@@ -1279,6 +1279,12 @@
+             .map_err(Into::into)
+     }
+
++    /// Send final response HEADERS without creating a body handle.
++    #[doc(hidden)]
++    pub fn send_response_end(&mut self, response: Response<()>) -> Result<(), crate::Error> {
++        self.inner.send_response(response, true).map_err(Into::into)
++    }
++
+     /// Push a request and response to the client
+     ///
+     /// On success, a [`SendResponse`] instance is returned.
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -222,7 +222,7 @@
+             // stream-state or send-buffer mutexes.
+             ready!(dst.flush(cx))?;
+
+-            let reclaimed = {
++            let reclaimed = dst.has_last_data_frame() && {
+                 let mut me = self.inner.lock().unwrap();
+                 me.reclaim_written_frame(&self.send_buffer, dst)
+             };
+@@ -1198,6 +1198,10 @@
+ // ===== impl StreamRef =====
+
+ impl<B> StreamRef<B> {
++    pub fn into_opaque(self) -> OpaqueStreamRef {
++        self.opaque
++    }
++
+     pub fn send_data(&mut self, data: B, end_stream: bool) -> Result<(), UserError>
+     where
+         B: Buf,
+--- a/h2/src/codec/mod.rs
++++ b/h2/src/codec/mod.rs
+@@ -117,6 +117,10 @@
+     }
+
+     /// Takes the data payload value that was fully written to the socket
++    pub(crate) fn has_last_data_frame(&mut self) -> bool {
++        self.framed_write().has_last_data_frame()
++    }
++
+     pub(crate) fn take_last_data_frame(&mut self) -> Option<Data<B>> {
+         self.framed_write().take_last_data_frame()
+     }
+--- a/h2/src/codec/framed_write.rs
++++ b/h2/src/codec/framed_write.rs
+@@ -343,6 +343,10 @@
+         self.encoder.hpack.update_max_size(val);
+     }
+
++    pub(crate) fn has_last_data_frame(&self) -> bool {
++        self.encoder.last_data_frame.is_some()
++    }
++
+     /// Retrieve the last data frame that has been sent
+     pub fn take_last_data_frame(&mut self) -> Option<frame::Data<B>> {
+         self.encoder.last_data_frame.take()
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -73,11 +73,14 @@
+         } else {
+             None
+         };
+-        let end = first_frame.is_none() && inbound.is_end_stream();
+-        let (response, mut stream) = request_sender.send_request(Request::from_parts(parts, ()), end)?;
++        if first_frame.is_none() && inbound.is_end_stream() {
++            let response = request_sender.send_request_end(Request::from_parts(parts, ()))?;
++            return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));
++        }
++        let (response, mut stream) = request_sender.send_request(Request::from_parts(parts, ()), false)?;
+         let done = match first_frame {
+             Some(frame) => send_packet_frame(&mut stream, frame, inbound.is_end_stream()).await?,
+-            None => end,
++            None => false,
+         };
+         if done {
+             return Ok(response.await?.map(|body| Body::Direct(Downstream::new(body, None))));
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -108,9 +108,11 @@
+     flush_after_data: Option<&AtomicBool>,
+ ) -> Result<(), BoxError> {
+     let (head, body) = response.into_parts();
+-    let end = body.is_end_stream();
+-    let stream = sender.send_response(http::Response::from_parts(head, ()), end)?;
+-    if !end {
++    let response = http::Response::from_parts(head, ());
++    if body.is_end_stream() {
++        sender.send_response_end(response)?;
++    } else {
++        let stream = sender.send_response(response, false)?;
+         forward_body_from(body, stream, None, || mark_data_queued(flush_after_data)).await?;
+     }
+     Ok(())

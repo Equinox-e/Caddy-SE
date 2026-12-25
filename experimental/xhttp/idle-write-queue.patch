@@ -1,0 +1,139 @@
+--- a/h2/src/proto/streams/prioritize.rs
++++ b/h2/src/proto/streams/prioritize.rs
+@@ -503,6 +503,12 @@
+ 
+             self.pending_send.push(stream);
+         }
++    }
++
++    pub(crate) fn needs_write_queue(&self) -> bool {
++        !self.pending_open.is_empty()
++            || !self.pending_send.is_empty()
++            || self.in_flight_data_frame != InFlightData::Nothing
+     }
+ 
+     pub fn buffer_pending<T, B>(
+--- a/h2/src/proto/streams/send.rs
++++ b/h2/src/proto/streams/send.rs
+@@ -342,6 +342,10 @@
+         self.prioritize.reserve_capacity(0, stream, counts);
+ 
+         Ok(())
++    }
++
++    pub(crate) fn needs_write_queue(&self) -> bool {
++        self.prioritize.needs_write_queue()
+     }
+ 
+     pub fn buffer_pending<T, B>(
+--- a/h2/src/proto/streams/streams.rs
++++ b/h2/src/proto/streams/streams.rs
+@@ -194,13 +194,17 @@
+     where
+         T: AsyncWrite + Unpin,
+     {
++        static SKIP_IDLE_QUEUE: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
++            std::env::var_os("CADDY_SE_EXPERIMENT_H2_SKIP_EMPTY_SEND_QUEUE").is_some_and(|mode| mode == "1")
++        });
++        let skip_idle_queue = !P::r#dyn().is_server() && *SKIP_IDLE_QUEUE;
+         loop {
+             // Make any required socket progress before taking stream locks.
+             ready!(dst.poll_ready(cx))?;
+ 
+             let status = {
+                 let mut me = self.inner.lock().unwrap();
+-                let status = me.buffer_pending(&self.send_buffer, dst)?;
++                let status = me.buffer_pending(&self.send_buffer, dst, skip_idle_queue)?;
+ 
+                 // Register the task while holding the same lock used to
+                 // observe that all pending frames have been buffered. A
+@@ -997,13 +1001,13 @@
+         &mut self,
+         send_buffer: &SendBuffer<B>,
+         dst: &mut Codec<T, Prioritized<B>>,
++        skip_idle_queue: bool,
+     ) -> io::Result<BufferStatus>
+     where
+         T: AsyncWrite + Unpin,
+         B: Buf,
+     {
+-        let mut send_buffer = send_buffer.inner.lock().unwrap();
+-        let send_buffer = &mut *send_buffer;
++        let write_queue = (!skip_idle_queue).then(|| send_buffer.inner.lock().unwrap());
+ 
+         // Send WINDOW_UPDATE frames first
+         //
+@@ -1018,11 +1022,18 @@
+             return Ok(BufferStatus::CodecFull);
+         }
+ 
++        // The stream-state lock covers both queues and DATA in flight.
++        // Control frames can still fill the codec even with both queues idle.
++        if skip_idle_queue && dst.has_send_capacity() && !self.actions.send.needs_write_queue() {
++            return Ok(BufferStatus::Complete);
++        }
++        let mut write_queue = write_queue.unwrap_or_else(|| send_buffer.inner.lock().unwrap());
++
+         // Send any other pending frames
+         if self
+             .actions
+             .send
+-            .buffer_pending(send_buffer, &mut self.store, &mut self.counts, dst)?
++            .buffer_pending(&mut write_queue, &mut self.store, &mut self.counts, dst)?
+             == BufferStatus::CodecFull
+         {
+             return Ok(BufferStatus::CodecFull);
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -738,6 +738,51 @@
+     }
+ 
+     #[tokio::test(flavor = "current_thread")]
++    async fn client_write_queue_reopens_a_pending_stream_after_the_first_closes() {
++        let (client_io, server_io) = tokio::io::duplex(8192);
++        let (mut client, connection) = h2::client::Builder::new()
++            .initial_max_send_streams(1).handshake(client_io).await.unwrap();
++        let request = |path| Request::builder().method("POST").uri(path).body(()).unwrap();
++        let (first_response, mut upload) = client.send_request(request("http://origin/first"), false).unwrap();
++        let (second_response, _second_upload) = client.clone().send_request(request("http://origin/second"), true).unwrap();
++        // Queue the second request before starting the connection driver.
++        upload.send_data(Bytes::from_static(b"first body"), true).unwrap();
++
++        let (confirm, confirmed) = tokio::sync::oneshot::channel();
++        let origin = tokio::spawn(async move {
++            let mut connection = h2::server::Builder::new().max_concurrent_streams(1)
++                .handshake::<_, Bytes>(server_io).await.unwrap();
++            let (first, mut first_sender) = connection.accept().await.unwrap().unwrap();
++            assert_eq!(first.uri().path(), "/first");
++            let mut first_body = first.into_body();
++            let received = tokio::select! {
++                biased;
++                data = first_body.data() => data.unwrap().unwrap(),
++                other = connection.accept() => panic!("opened another stream too early: {other:?}"),
++            };
++            assert_eq!(received, Bytes::from_static(b"first body"));
++            first_sender.send_response(Response::new(()), true).unwrap();
++
++            let (second, mut second_sender) = connection.accept().await.unwrap().unwrap();
++            assert_eq!(second.uri().path(), "/second");
++            assert!(second.body().is_end_stream());
++            second_sender.send_response(Response::new(()), true).unwrap();
++            tokio::select! {
++                done = confirmed => done.unwrap(),
++                other = connection.accept() => panic!("unexpected stream: {other:?}"),
++            }
++        });
++        let driving = tokio::spawn(connection);
++        timeout(Duration::from_secs(3), async {
++            assert_eq!(first_response.await.unwrap().status(), http::StatusCode::OK);
++            assert_eq!(second_response.await.unwrap().status(), http::StatusCode::OK);
++            confirm.send(()).unwrap();
++            origin.await.unwrap();
++        }).await.unwrap();
++        driving.abort();
++    }
++
++    #[tokio::test(flavor = "current_thread")]
+     async fn guarded_client_flush_sends_data_with_the_owner_parked() {
+         let (client_io, server_io) = tokio::io::duplex(64 * 1024);
+         let (mut sender, mut connection) = h2::client::handshake(client_io).await.unwrap();

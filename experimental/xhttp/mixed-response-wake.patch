@@ -1,0 +1,166 @@
+--- a/src/front.rs
++++ b/src/front.rs
+@@ -132,6 +132,7 @@
+     sequential_get: Option<SequentialGet>,
+     signal: Option<Arc<AtomicBool>>,
+     active_responses: Option<&'static AtomicUsize>,
++    mixed_response: Option<Arc<AtomicBool>>,
+ ) {
+     let terminal_wait = router.tail_clock.as_ref().zip(sequential_get)
+         .map(|(clock, observation)| TerminalWait::new(clock, observation));
+@@ -140,7 +141,7 @@
+     let deferred = router.join_xhttp_streams.then_some(&mut deferred_upload);
+     let Ok(mut response) = relay_request(&router, request, deferred).await;
+     let response_activity = if let (Some(signal), Body::Direct(downstream)) = (signal, response.body_mut()) {
+-        downstream.signal_data(signal, active_responses);
++        downstream.signal_data(signal, active_responses, mixed_response);
+         active_responses.map(InlineResponseActivity::start)
+     } else {
+         None
+@@ -285,6 +286,9 @@
+     let adaptive_response = tagged_response && std::env::var_os("CADDY_SE_EXPERIMENT_ADAPTIVE_RESPONSE_PRIORITY")
+         .is_some_and(|mode| mode == "1");
+     let active_responses = adaptive_response.then_some(&ACTIVE_INLINE_RESPONSES);
++    let mixed_response_wake = adaptive_response
++        && std::env::var_os("CADDY_SE_EXPERIMENT_XHTTP_MIXED_RESPONSE_WAKE").is_some_and(|mode| mode == "1");
++    let mut mixed_response: Option<Arc<AtomicBool>> = None;
+     let mut response_signal: Option<Arc<AtomicBool>> = None;
+     let mut write_only_last_poll = false;
+     let mut full_poll_armed = false;
+@@ -315,7 +319,8 @@
+                         // upload before polling the stream on this wakeup.
+                         let response_ready = response_signal.as_ref()
+                             .is_some_and(|signal| signal.swap(false, Ordering::AcqRel))
+-                            && active_responses.is_none_or(|active| active.load(Ordering::Acquire) >= 2);
++                            && (active_responses.is_none_or(|active| active.load(Ordering::Acquire) >= 2)
++                                || mixed_response.as_ref().is_some_and(|mixed| mixed.load(Ordering::Acquire)));
+                         let side_idle = packet.is_none()
+                             && download.as_ref().is_none_or(|slot| slot.as_ref().get_ref().is_none());
+                         let mut completed = false;
+@@ -328,6 +333,14 @@
+                                     Ok(true) => {
+                                         flush_after_data.as_ref().unwrap().store(false, Ordering::Relaxed);
+                                         write_only_last_poll = true;
++                                        if active_responses.is_some_and(|active| active.load(Ordering::Acquire) < 2)
++                                            && mixed_response.as_ref().is_some_and(|mixed| mixed.load(Ordering::Acquire))
++                                        {
++                                            static REPORTED: AtomicBool = AtomicBool::new(false);
++                                            if !REPORTED.load(Ordering::Relaxed) && !REPORTED.swap(true, Ordering::Relaxed) {
++                                                eprintln!("used a write-only pass for one mixed XHTTP response");
++                                            }
++                                        }
+                                         return Poll::Pending;
+                                     }
+                                     Ok(false) => {}
+@@ -370,6 +383,7 @@
+                     if completed {
+                         first.set(None);
+                         response_signal = None;
++                        mixed_response = None;
+                     }
+                     if packet_completed {
+                         packet.set(None);
+@@ -423,11 +437,20 @@
+         }
+         let mut active_upload = None;
+         let mut active_packet = None;
+-        if (mixed_aware || short_posts.is_some() || download_owns_idle_slot)
++        if (mixed_aware || short_posts.is_some() || download_owns_idle_slot || mixed_response.is_some())
+             && request.method() == http::Method::POST
+         {
+             if let Some(suffix) = xhttp_suffix(&router, request.uri().path()) {
+                 if packet_upload(&request, suffix) {
++                    if let Some(mixed) = mixed_response.as_ref() {
++                        if !mixed.load(Ordering::Relaxed) {
++                            mixed.store(true, Ordering::Release);
++                            static REPORTED: AtomicBool = AtomicBool::new(false);
++                            if !REPORTED.load(Ordering::Relaxed) && !REPORTED.swap(true, Ordering::Relaxed) {
++                                eprintln!("enabled response wake for a mixed XHTTP connection");
++                            }
++                        }
++                    }
+                     if download_owns_idle_slot {
+                         let mut detached = download.take().expect("occupied download slot");
+                         download_owns_idle_slot = false;
+@@ -475,6 +498,7 @@
+         };
+         let signal = (tagged_response && inline_upload).then(|| Arc::new(AtomicBool::new(false)));
+         if inline_upload {
++            mixed_response = mixed_response_wake.then(|| Arc::new(AtomicBool::new(false)));
+             response_signal = signal.clone();
+             write_only_last_poll = false;
+         }
+@@ -485,6 +509,7 @@
+         let stream = serve_stream(
+             router.clone(), request, sender, flush, active_upload, active_packet,
+             sequential_get, signal, active_responses,
++            if inline_upload { mixed_response.clone() } else { None },
+         );
+         match inline {
+             Some(preference) if first_free => {
+@@ -590,17 +615,20 @@
+             let (response, _) = client.send_request(request, true).unwrap();
+             let mut body = response.await.unwrap().into_body();
+             let signal = Arc::new(AtomicBool::new(false));
+-            body.signal_data(signal.clone(), Some(&TEST_ACTIVE));
++            let mixed = Arc::new(AtomicBool::new(false));
++            body.signal_data(signal.clone(), Some(&TEST_ACTIVE), Some(mixed.clone()));
+             let first = InlineResponseActivity::start(&TEST_ACTIVE);
+             let mut other = None;
+-            for (index, expected) in [false, true, false].into_iter().enumerate() {
++            for (index, expected) in [false, true, false, true].into_iter().enumerate() {
+                 if index == 1 {
+                     other = Some(InlineResponseActivity::start(&TEST_ACTIVE));
+                 } else if index == 2 {
+                     drop(other.take());
++                } else if index == 3 {
++                    mixed.store(true, Ordering::Release);
+                 }
+                 let bytes = bytes::Bytes::from_static(b"measured data");
+-                send_frame.send((bytes.clone(), index == 2)).await.unwrap();
++                send_frame.send((bytes.clone(), index == 3)).await.unwrap();
+                 assert_eq!(body.data().await.unwrap().unwrap(), bytes);
+                 assert_eq!(signal.swap(false, Ordering::AcqRel), expected);
+             }
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -603,8 +603,9 @@
+         &mut self,
+         signal: Arc<std::sync::atomic::AtomicBool>,
+         active_responses: Option<&'static AtomicUsize>,
++        mixed_response: Option<Arc<std::sync::atomic::AtomicBool>>,
+     ) {
+-        self.source.signal_data(signal, active_responses);
++        self.source.signal_data(signal, active_responses, mixed_response);
+     }
+ 
+     pub fn new(source: RecvStream, upload: Option<JoinHandle<Result<(), BoxError>>>) -> Self {
+--- a/h2/src/share.rs
++++ b/h2/src/share.rs
+@@ -504,8 +504,9 @@
+         &mut self,
+         ready: Arc<AtomicBool>,
+         active_responses: Option<&'static AtomicUsize>,
++        mixed_response: Option<Arc<AtomicBool>>,
+     ) {
+-        self.inner.inner.signal_data(DataSignal { ready, active_responses });
++        self.inner.inner.signal_data(DataSignal { ready, active_responses, mixed_response });
+     }
+ }
+ 
+@@ -513,11 +514,14 @@
+ pub(crate) struct DataSignal {
+     ready: Arc<AtomicBool>,
+     active_responses: Option<&'static AtomicUsize>,
++    mixed_response: Option<Arc<AtomicBool>>,
+ }
+ 
+ impl DataSignal {
+     pub(crate) fn mark(&self) -> bool {
+-        if self.active_responses.is_some_and(|active| active.load(Ordering::Acquire) < 2) {
++        if self.active_responses.is_some_and(|active| active.load(Ordering::Acquire) < 2)
++            && !self.mixed_response.as_ref().is_some_and(|mixed| mixed.load(Ordering::Acquire))
++        {
+             return false;
+         }
+         self.ready.store(true, Ordering::Release);
