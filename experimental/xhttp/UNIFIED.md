@@ -103,3 +103,5 @@ This experiment targets long-lived, intermittently active connections. Test both
 ## Measurement
 
 Measure the entire server cgroup containing the proxy and stock Xray. Compare matching payloads with clients and origins outside the server cgroup. Report both a control with a separate L4 hop and a direct TLS control. Record direction-specific p99, CPU time, peak memory, throughput, socket counts, file descriptors, errors and throttling in both CPU assignments. A warm cgroup can omit file pages charged to another cgroup, so also check process memory mappings. A successful TLS smoke test alone does not establish production parity.
+
+See the [gRPC results and offline scorer](GRPC-MEASUREMENTS.md) for paired measurements with matched and independently tuned Xray settings.
