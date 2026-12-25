@@ -90,3 +90,40 @@ func TestReadyUnixPacketNotStream(t *testing.T) {
 		t.Fatal("unixgram must retain packet semantics")
 	}
 }
+
+func TestReadyUnixDynamicAddress(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "target.sock")
+	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: path, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	_, down := fastPair(t)
+	cx := layer4.WrapConnection(down, nil, zap.NewNop())
+	cx.Replacer().Set("test.socket", path)
+	upstream := &Upstream{peers: []*peer{{dialAddr: "unix/{test.socket}"}}}
+	h := &Handler{logger: zap.NewNop(), proxyProtocolVersion: 2}
+	conns, err := h.dialPeers(upstream, cx.Replacer(), cx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conns[0].Close()
+	conn, err := listener.AcceptUnix()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err = conn.SetReadDeadline(time.Now().Add(2 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	expected := proxyproto.HeaderProxyFromAddrs(2, down.RemoteAddr(), down.LocalAddr())
+	expected.Command = proxyproto.PROXY
+	want, err := expected.Format()
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len(want))
+	if _, err = io.ReadFull(conn, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatalf("incorrect PROXY header: %v", err)
+	}
+}
