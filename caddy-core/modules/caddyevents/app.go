@@ -205,9 +205,21 @@ func (app *App) On(eventName string, handler Handler) error {
 // Note that the data map is not copied, for efficiency. After Emit() is called, the
 // data passed in should not be changed in other goroutines.
 func (app *App) Emit(ctx caddy.Context, eventName string, data map[string]any) caddy.Event {
-	logger := app.logger.With(zap.String("name", eventName))
-
 	e, err := caddy.NewEvent(ctx, eventName, data)
+	// Certificate handshakes can emit events even on installations without
+	// handlers. Preserve the event itself and error reporting. A replacer
+	// supplied by the caller must still receive the event placeholders.
+	if err == nil && len(app.subscriptions[eventName]) == 0 &&
+		len(app.subscriptions[""]) == 0 && !app.logger.Core().Enabled(zap.DebugLevel) {
+		if _, ok := ctx.Context.Value(caddy.ReplacerCtxKey).(*caddy.Replacer); !ok {
+			return e
+		}
+	}
+	return app.dispatch(ctx, eventName, e, err)
+}
+
+func (app *App) dispatch(ctx caddy.Context, eventName string, e caddy.Event, err error) caddy.Event {
+	logger := app.logger.With(zap.String("name", eventName))
 	if err != nil {
 		logger.Error("failed to create event", zap.Error(err))
 	}
