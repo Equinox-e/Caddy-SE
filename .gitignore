@@ -1,5 +1,7 @@
 bin/
 *.tar.gz
+/caddy-se-unified
+**/libse_xhttp.a
 *.pprof
 __pycache__/
 *.pyc

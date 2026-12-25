@@ -45,8 +45,10 @@ export CADDY_SE_RECEIVE_CREDIT=on
 export CADDY_SE_PROFILE_INLINE_STREAMS=xhttp-duplex-packet-download
 export CADDY_SE_PROFILE_EAGER_XHTTP_UPLOAD=on
 export CADDY_SE_PROFILE_COALESCE_PACKETS=on
+output=./caddy-se-xhttp
+if [ "${SE_BUILD_EMBED:-0}" = 1 ]; then output=./libse_xhttp.a; fi
 if [ "${1:-}" = --pgo ]; then
     (cd fixture && go build -trimpath -o ../fixture-probe ./probe)
-    exec sh build-read-buffer.sh --profile ./fixture-probe ./caddy-se-xhttp
+    exec sh build-read-buffer.sh --profile ./fixture-probe "$output"
 fi
-exec sh build-read-buffer.sh ./caddy-se-xhttp
+exec sh build-read-buffer.sh "$output"

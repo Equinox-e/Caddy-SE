@@ -135,6 +135,16 @@ CADDY_SE_EXPERIMENT_XHTTP_INLINE_META=1 CADDY_SE_EXPERIMENT_XHTTP_BATCH_POST=1 C
 CADDY_SE_EXPERIMENT_XHTTP_INLINE_META=1 CADDY_SE_EXPERIMENT_XHTTP_BATCH_POST=1 CADDY_SE_EXPERIMENT_HPACK_PAIR=1 CADDY_SE_EXPERIMENT_XHTTP_TWO_DATA=1 CADDY_SE_EXPERIMENT_XHTTP_ARM_UPLOAD=1 CADDY_SE_EXPERIMENT_XHTTP_FRONT_WINDOW_256=2 CADDY_SE_EXPERIMENT_XHTTP_READY_UPLOAD_PAIR=2 CADDY_SE_EXPERIMENT_PACKET_H1=0 cargo test --release --locked --offline direct_backend_can_reply_while_the_upload_is_open
 cargo test --release --locked --offline inline_meta_cost -- --nocapture
 CADDY_SE_EXPERIMENT_XHTTP_INLINE_META=1 cargo test --release --locked --offline direct_backend_can_reply_while_the_upload_is_open -- --nocapture
+if [ "${SE_BUILD_EMBED:-0}" = 1 ]; then
+    cp "$package/embed.rs" "$work/src/embed.rs"
+    cp "$package/embed.py" "$work/embed.py"
+    if [ -z "$probe" ]; then
+        python3 embed.py
+        cargo build --lib --release --locked --offline
+        cp -- target/release/libse_xhttp.a "$output"
+        exit 0
+    fi
+fi
 if [ -n "$probe" ]; then
     cp -- "$package/build-profiled.sh" "$work/"
     CADDY_SE_EXPERIMENT_ADAPTIVE_RESPONSE_PRIORITY=1 sh "$work/build-profiled.sh" "$probe" "$output"

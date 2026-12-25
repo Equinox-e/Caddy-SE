@@ -63,5 +63,11 @@ done
 
 "$profdata" merge -o "$work/merged.profdata" "$work/raw"
 "$profdata" show "$work/merged.profdata"
+if [ "${SE_BUILD_EMBED:-0}" = 1 ]; then
+    python3 embed.py
+    RUSTFLAGS="-Cprofile-use=$work/merged.profdata" cargo build --lib --release --locked --offline --features profile-run
+    cp -- "$CARGO_TARGET_DIR/release/libse_xhttp.a" "$output"
+    exit 0
+fi
 RUSTFLAGS="-Cprofile-use=$work/merged.profdata" cargo build --release --locked --offline --features profile-run
 cp -- "$CARGO_TARGET_DIR/release/caddy-se-h2c-stream-router" "$output"
