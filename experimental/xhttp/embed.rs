@@ -52,3 +52,24 @@ pub unsafe extern "C" fn se_submit(handle:*const Engine, fd:i32, prefix:*const u
 pub unsafe extern "C" fn se_drain(handle:*mut Engine) {
     drop(unsafe { Box::from_raw(handle) });
 }
+
+// Bound to one accepted socket. Only the pools and route configuration are
+// shared between clients. Never take identity from an incoming HTTP header.
+struct ConnectionRouter {
+    routes: Arc<Router>,
+    peer: HeaderValue,
+    scheme: HeaderValue,
+}
+impl std::ops::Deref for ConnectionRouter {
+    type Target = Router;
+    fn deref(&self) -> &Router { &self.routes }
+}
+impl ConnectionRouter {
+    fn new(routes: Arc<Router>, socket: &TcpStream, secure: bool) -> io::Result<Self> {
+        let ip = socket.peer_addr()?.ip().to_canonical();
+        let peer = HeaderValue::from_str(&ip.to_string())
+            .map_err(|_| io::Error::other("invalid TCP peer address"))?;
+        let scheme = HeaderValue::from_static(if secure { "https" } else { "http" });
+        Ok(Self { routes, peer, scheme })
+    }
+}

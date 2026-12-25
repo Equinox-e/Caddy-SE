@@ -120,6 +120,17 @@ func TestSEDirectTLS(t *testing.T) {
 			http.Error(w, "need h2", 400)
 			return
 		}
+		for _, name := range []string{"X-Forwarded-For", "X-Forwarded-Proto", "X-Forwarded-Host"} {
+			if len(r.Header.Values(name)) != 1 {
+				http.Error(w, "bad header count", 400)
+				return
+			}
+			w.Header().Set("Seen-"+name, r.Header.Get(name))
+		}
+		if r.Header.Get("Forwarded") != "" || r.Header.Get("X-Real-IP") != "" {
+			http.Error(w, "untrusted forwarding header", 400)
+			return
+		}
 		w.Header().Set("Trailer", "Grpc-Status")
 		_, _ = io.Copy(w, r.Body)
 		w.Header().Set("Grpc-Status", "0")
@@ -155,7 +166,7 @@ func TestSEDirectTLS(t *testing.T) {
 	defer ln.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(certServer.Certificate())
-	for _, tc := range []struct {
+	for i, tc := range []struct {
 		prefix int
 		suite  uint16
 	}{
@@ -186,10 +197,27 @@ func TestSEDirectTLS(t *testing.T) {
 			config.MaxVersion = tls.VersionTLS12
 			config.CipherSuites = []uint16{tc.suite}
 		}
-		tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: config}
+		ip := net.IPv4(127, 0, 0, byte(2+i))
+		dialer := &net.Dialer{LocalAddr: &net.TCPAddr{IP: ip}}
+		tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: config, DialContext: dialer.DialContext}
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 		body := bytes.Repeat([]byte{0x42}, 65537)
-		resp, err := client.Post("https://"+ln.Addr().String()+"/grpc/Tun", "application/grpc", bytes.NewReader(body))
+		path, ct := "/grpc/Tun", "application/grpc"
+		if i == 1 {
+			path, ct = "/transport.js", "application/octet-stream"
+		}
+		req, err := http.NewRequest("POST", "https://"+ln.Addr().String()+path, bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", ct)
+		req.Header.Set("Forwarded", "for=192.0.2.15")
+		req.Header.Set("X-Real-IP", "192.0.2.16")
+		req.Header.Add("X-Forwarded-For", "192.0.2.17")
+		req.Header.Add("X-Forwarded-For", "192.0.2.18")
+		req.Header.Set("X-Forwarded-Host", "untrusted.invalid")
+		req.Header.Set("X-Forwarded-Proto", "http")
+		resp, err := client.Do(req)
 		if err != nil {
 			t.Fatal(n, err)
 		}
@@ -199,6 +227,10 @@ func TestSEDirectTLS(t *testing.T) {
 		actual, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		tr.CloseIdleConnections()
+		if resp.Header.Get("Seen-X-Forwarded-For") != ip.String() || resp.Header.Get("Seen-X-Forwarded-Proto") != "https" || resp.Header.Get("Seen-X-Forwarded-Host") != ln.Addr().String() {
+			t.Fatalf("unexpected forwarding metadata path=%s peer=%s headers=%v", path, ip, resp.Header)
+		}
+		t.Logf("verified forwarded peer %s on %s", ip, path)
 		if tc.suite != 0 && resp.TLS.CipherSuite != tc.suite {
 			t.Fatalf("got %s, expected %s", tls.CipherSuiteName(resp.TLS.CipherSuite), tls.CipherSuiteName(tc.suite))
 		}

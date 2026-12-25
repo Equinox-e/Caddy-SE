@@ -6,6 +6,9 @@ c=src.index('    let listener = TcpListener::bind(loopback_socket',b)
 e=src.index('        if socket.set_nodelay',c)
 f=src.index('\nasync fn serve_hyper',e)
 loop=src[e:f]
+assert loop.count('let router = router.clone();') == 1
+loop=loop.replace('let router = router.clone();','''let Ok(session) = ConnectionRouter::new(router.clone(), &socket, tls.is_some()) else { continue };
+        let router = Arc::new(session);''')
 assert loop.count('tokio::spawn(async move {')==1
 loop=loop.replace('tokio::spawn(async move {','''let tls=tls.clone();
         tasks.spawn(async move {
@@ -25,6 +28,8 @@ front=Path('src/front.rs')
 s=front.read_text()
 assert s.count('socket: TcpStream')==2
 s=s.replace('socket: TcpStream','socket: crate::se_tls::Wire')
+assert s.count('Arc<Router>') == 2
+s=s.replace('Arc<Router>', 'Arc<crate::ConnectionRouter>')
 front.write_text(s)
 p=loop.rindex('\n    }')
 loop=loop[:p]+'''
@@ -51,6 +56,18 @@ async fn run_embedded(options:HashMap<String,String>, mut sockets:mpsc::Receiver
         if stream.set_nonblocking(true).is_err(){continue}
         let Ok(socket)=TcpStream::from_std(stream) else { continue };
 '''+loop+src[f:]
+# The standalone router keeps its own loopback-only protocol. For the
+# embedded transport, pass connection identity through every request path.
+for old,new,count in [
+    ('router: Arc<Router>', 'router: Arc<ConnectionRouter>', 2),
+    ('router: &Router,', 'router: &ConnectionRouter,', 1),
+    ('headers.insert("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));',
+     'headers.remove("x-real-ip"); headers.insert("x-forwarded-for", router.peer.clone());', 1),
+    ('headers.insert("x-forwarded-proto", HeaderValue::from_static("http"));',
+     'headers.insert("x-forwarded-proto", router.scheme.clone());', 1),
+]:
+    assert lib.count(old)==count, old
+    lib=lib.replace(old,new)
 Path('src/lib.rs').write_text(lib)
 with open('Cargo.toml','a') as out:
     out.write('\n[lib]\nname = "se_xhttp"\ncrate-type = ["staticlib"]\n')

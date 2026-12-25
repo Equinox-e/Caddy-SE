@@ -53,6 +53,18 @@ On x86-64 machines missing AES or PCLMULQDQ, the direct handler prefers ChaCha20
 
 The terminal se_tls handler requires a raw TCP connection. It forwards any bytes prefetched by L4 matching exactly once. It uses rustls, explicit PEM files loaded at provisioning and ALPN h2. Reload the configuration after replacing the certificate. It does not apply Caddy-managed TLS policies, client authentication, HTTP middleware or automatic certificate renewal on that route. It consumes the entire matched connection. Keep other protocols on their own L4 routes. A separate Caddy website can still use the standard TLS stack.
 
+## Client address handling
+
+The embedded router derives X-Forwarded-For from the connected TCP peer once per connection, overwrites X-Forwarded-Proto with https for se_tls (http for plaintext), and derives X-Forwarded-Host from the request authority. It strips incoming Forwarded and X-Real-IP. The client cannot supply an earlier hop through these headers. If another proxy terminates TLS before the internal h2c listener, the socket peer will be that proxy. No trusted external proxy chain is configured here.
+
+In the isolated stock Xray 26.7.28 fixture, the XHTTP and gRPC server inbounds use the following streamSettings fragment to consume the forwarded IP.
+
+```json
+{"sockopt":{"trustedXForwardedFor":["X-Forwarded-For"]}}
+```
+
+Only enable header trust on an isolated backend reachable exclusively through a proxy that replaces those headers. Every process that can reach that listener could otherwise assert a different address. The forwarded IP carries no client port. For raw TCP routes in the fixture, the L4 proxy sends PROXY v2 and the receiving Xray inbound has acceptProxyProtocol enabled in sockopt. Both ends must agree. Restrict access to those inbounds to the proxy as well.
+
 ## Caddy-managed TLS
 
 For deployments that require Caddy TLS policy, terminate TLS in Caddy and route trusted plaintext HTTP/2 to this global application in the same process.
