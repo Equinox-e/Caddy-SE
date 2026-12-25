@@ -136,11 +136,12 @@ CADDY_SE_EXPERIMENT_XHTTP_INLINE_META=1 CADDY_SE_EXPERIMENT_XHTTP_BATCH_POST=1 C
 cargo test --release --locked --offline inline_meta_cost -- --nocapture
 CADDY_SE_EXPERIMENT_XHTTP_INLINE_META=1 cargo test --release --locked --offline direct_backend_can_reply_while_the_upload_is_open -- --nocapture
 if [ "${SE_BUILD_EMBED:-0}" = 1 ]; then
+    cp "$package/se_tls.rs" "$work/src/se_tls.rs"
     cp "$package/embed.rs" "$work/src/embed.rs"
     cp "$package/embed.py" "$work/embed.py"
     if [ -z "$probe" ]; then
         python3 embed.py
-        cargo build --lib --release --locked --offline
+        cargo build --lib --release --locked --offline --features se-tls
         cp -- target/release/libse_xhttp.a "$output"
         exit 0
     fi

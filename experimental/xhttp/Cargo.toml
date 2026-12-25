@@ -6,8 +6,10 @@ rust-version = "1.85"
 
 [features]
 profile-run = []
+se-tls = ["dep:tokio-rustls"]
 
 [dependencies]
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["ring", "tls12"], optional = true }
 bytes = "1"
 h2 = { version = "0.4", features = ["unstable"] }
 http = "1"

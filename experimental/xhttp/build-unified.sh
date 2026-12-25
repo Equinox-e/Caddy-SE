@@ -8,5 +8,13 @@ sh build.sh "$@"
 cp router.env ../../cmd/bedolaga-caddy/router.env
 cp libse_xhttp.a ../../cmd/bedolaga-caddy/
 cd ../../cmd/bedolaga-caddy
-CGO_ENABLED=1 GOAMD64=v1 go build -trimpath -tags nobadger,nomysql,nopgx,netgo,osusergo,se_xhttp -ldflags "-s -w" -o ../../caddy-se-unified .
+export CGO_ENABLED=1 GOAMD64=v1
+tags=nobadger,nomysql,nopgx,netgo,osusergo,se_xhttp
+# Include the exact library digest in the Go build key, even when only
+# the Rust implementation changed. Verify the TLS handshake before install.
+digest=$(sha256sum libse_xhttp.a | cut -d' ' -f1)
+export CGO_CFLAGS="${CGO_CFLAGS:-} -DSE_XHTTP_LIB_$digest"
+go test -count=1 -trimpath -tags "$tags" -run '^TestSE' .
+go build -trimpath -tags "$tags" -ldflags "-s -w" -o ../../caddy-se-unified .
 ../../caddy-se-unified list-modules | grep -Fx se_xhttp
+../../caddy-se-unified list-modules | grep -Fx layer4.handlers.se_tls

@@ -4,13 +4,14 @@ use std::os::fd::{OwnedFd, FromRawFd};
 use std::ffi::{CStr, c_char};
 use tokio::sync::mpsc;
 
-pub struct Engine(mpsc::Sender<OwnedFd>);
+mod se_tls;
+pub struct Engine(mpsc::Sender<(OwnedFd,Bytes)>);
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn se_start(values: *const *const c_char) -> *mut Engine {
     std::panic::catch_unwind(|| {
         let mut options = HashMap::new();
-        for (i,key) in ["-grpc","-xhttp","-fallback","-grpc-prefix","-xhttp-path"].iter().enumerate() {
+        for (i,key) in ["-grpc","-xhttp","-fallback","-grpc-prefix","-xhttp-path","-certificate","-key"].iter().enumerate() {
             let value = unsafe { CStr::from_ptr(*values.add(i)) }.to_str().ok()?;
             options.insert(key.to_string(),value.to_owned());
         }
@@ -32,9 +33,13 @@ pub unsafe extern "C" fn se_start(values: *const *const c_char) -> *mut Engine {
 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn se_submit(handle:*const Engine, fd:i32) -> i32 {
+pub unsafe extern "C" fn se_submit(handle:*const Engine, fd:i32, prefix:*const u8, size:usize) -> i32 {
     let owned=unsafe { OwnedFd::from_raw_fd(fd) };
-    match unsafe { &*handle }.0.try_send(owned) {
+    if size>65536 || (size!=0 && prefix.is_null()){return 3}
+    let ahead=if size==0 { Bytes::new() } else {
+        Bytes::copy_from_slice(unsafe {std::slice::from_raw_parts(prefix,size)})
+    };
+    match unsafe { &*handle }.0.try_send((owned,ahead)) {
         Ok(())=>0,
         Err(mpsc::error::TrySendError::Full(_))=>1,
         Err(mpsc::error::TrySendError::Closed(_))=>2,
