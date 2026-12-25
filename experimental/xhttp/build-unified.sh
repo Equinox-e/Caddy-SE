@@ -27,7 +27,7 @@ fi
 if [ "${SE_READY_RELAY:-0}" = 1 ]; then
     go test "$@" -count=1 -trimpath -tags "$tags" -run '^Test(Ready|ProxyFastPath)' github.com/mholt/caddy-l4/modules/l4proxy
 fi
-go test "$@" -count=1 -trimpath -tags "$tags" -run '^TestSE' .
+go test "$@" -count=1 -trimpath -tags "$tags" -run '^TestSE' github.com/mholt/caddy-l4/modules/l4tls .
 go build "$@" -trimpath -tags "$tags" -ldflags "-s -w" -o ../../caddy-se-unified .
 ../../caddy-se-unified list-modules | grep -Fx se_xhttp
 ../../caddy-se-unified list-modules | grep -Fx layer4.handlers.se_tls

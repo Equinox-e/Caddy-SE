@@ -100,6 +100,18 @@ A local stream target may use a Caddy network address such as `unix//run/backend
 
 This experiment targets long-lived, intermittently active connections. Test both low and high concurrency and report the full server memory peak alongside the proxy figure. Rebuild without the flag to disable this path. It can be combined with `SE_DEFER_MARKDOWN=1`.
 
+## Routing a buffered ClientHello
+
+When a complete ClientHello is the only handshake in the first TLS record, the built-in SNI-only matcher can parse it directly from the frozen TCP buffer. The bytes remain available to the next route and the eventual handler. The ordinary reader still handles fragmented records, wrapped connections and custom matchers. A pattern with placeholders is expanded on each match. Literal patterns skip creation of the placeholder resolver.
+
+From `cmd/bedolaga-caddy` run the regression tests and the three-rule microbenchmark with the same Go toolchain on each build.
+
+```sh
+go test -count=1 -run '^TestSE' -bench '^BenchmarkSEMatchSNI$' -benchmem -benchtime=30000x github.com/mholt/caddy-l4/modules/l4tls
+```
+
+The benchmark reuses the buffered synthetic hello to measure rule evaluation. For a service-level comparison, measure both fresh tunnels and multiple exchanges over an established tunnel. Include the CPU time of the local TLS website used by Reality in the server group. Verify cipher preferences on that site as well as on the public-facing HTTP/2 listener. A client offering AES first and another offering ChaCha20 first can expose a policy difference hidden by a default handshake. Also check an AES-only client. Use identical server Xray settings when measuring the effect of replacing the proxy.
+
 ## Measurement
 
 Measure the entire server cgroup containing the proxy and stock Xray. Compare matching payloads with clients and origins outside the server cgroup. Report both a control with a separate L4 hop and a direct TLS control. Record direction-specific p99, CPU time, peak memory, throughput, socket counts, file descriptors, errors and throttling in both CPU assignments. A warm cgroup can omit file pages charged to another cgroup, so also check process memory mappings. A successful TLS smoke test alone does not establish production parity.
