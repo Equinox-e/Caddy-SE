@@ -14,7 +14,14 @@ tags=nobadger,nomysql,nopgx,netgo,osusergo,se_xhttp
 # the Rust implementation changed. Verify the TLS handshake before install.
 digest=$(sha256sum libse_xhttp.a | cut -d' ' -f1)
 export CGO_CFLAGS="${CGO_CFLAGS:-} -DSE_XHTTP_LIB_$digest"
-go test -count=1 -trimpath -tags "$tags" -run '^TestSE' .
-go build -trimpath -tags "$tags" -ldflags "-s -w" -o ../../caddy-se-unified .
+set --
+if [ "${SE_DEFER_MARKDOWN:-0}" = 1 ]; then
+    assets=$(mktemp -d)
+    trap 'rm -rf -- "$assets"' EXIT
+    python3 ../../experimental/xhttp/defer-markdown.py "$assets"
+    set -- "-modfile=$assets/assets.mod" "-overlay=$assets/overlay.json"
+fi
+go test "$@" -count=1 -trimpath -tags "$tags" -run '^TestSE' .
+go build "$@" -trimpath -tags "$tags" -ldflags "-s -w" -o ../../caddy-se-unified .
 ../../caddy-se-unified list-modules | grep -Fx se_xhttp
 ../../caddy-se-unified list-modules | grep -Fx layer4.handlers.se_tls

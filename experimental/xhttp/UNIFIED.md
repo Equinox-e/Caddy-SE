@@ -84,6 +84,12 @@ For deployments that require Caddy TLS policy, terminate TLS in Caddy and route 
 
 This snippet only creates the internal listener. Configure a separate L4 route for TLS termination and proxy it to 127.0.0.1:7671. Keep the fallback port distinct. Both modes admit sockets through a bounded queue. During a configuration reload existing connections can keep the previous runtime alive until they close. Stopping the process itself terminates those connections. Include overlapping configurations in capacity tests.
 
+## Optional deferred Markdown initialization
+
+Run `SE_DEFER_MARKDOWN=1 sh build-unified.sh --pgo` from this directory on Linux with Python 3 available. This opt-in build keeps the Markdown template function and syntax highlighting. The first call loads the Chroma lexers and styles through Go's sync.OnceFunc. Concurrent first calls wait for initialization. Include that cold request in tests for sites using Markdown. Once loaded, the registries stay resident.
+
+The build uses a temporary copy of Chroma v2.24.1, a separate Go module file and an overlay for the Caddy template helper. It checks the dependency graph before patching. Review the initialization order and all registry consumers when upgrading dependencies. The regular build is unchanged. The SE process can separately be run with `GOGC=25` to test the tradeoff between collection work and peak heap usage. This setting is independent of the build flag.
+
 ## Measurement
 
 Measure the entire server cgroup containing the proxy and stock Xray. Compare matching payloads with clients and origins outside the server cgroup. Report both a control with a separate L4 hop and a direct TLS control. Record direction-specific p99, CPU time, peak memory, throughput, socket counts, file descriptors, errors and throttling in both CPU assignments. A warm cgroup can omit file pages charged to another cgroup, so also check process memory mappings. A successful TLS smoke test alone does not establish production parity.
