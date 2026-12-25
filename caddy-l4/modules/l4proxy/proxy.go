@@ -184,12 +184,13 @@ func (h *Handler) Handle(down *layer4.Connection, _ layer4.Handler) error {
 
 	start := time.Now()
 
+	var upstream *Upstream
 	var upConns []net.Conn
 	var proxyErr error
 
 	for {
 		// choose an available upstream
-		upstream := h.LoadBalancing.SelectionPolicy.Select(h.Upstreams, down)
+		upstream = h.LoadBalancing.SelectionPolicy.Select(h.Upstreams, down)
 		if upstream == nil {
 			if proxyErr == nil {
 				proxyErr = fmt.Errorf("no upstreams available")
@@ -213,12 +214,7 @@ func (h *Handler) Handle(down *layer4.Connection, _ layer4.Handler) error {
 		break
 	}
 
-	// make sure upstream connections all get closed
-	defer func() {
-		for _, conn := range upConns {
-			_ = conn.Close()
-		}
-	}()
+	defer upstream.closePeers(upConns)
 
 	// finally, proxy the connection
 	h.proxy(down, upConns)
@@ -245,8 +241,25 @@ func (pp *packetProxyProtocolConn) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// closePeers releases exactly the prefix opened by dialPeers. Keep the
+// original connection types so the stream and half-close paths still work.
+func (u *Upstream) closePeers(conns []net.Conn) {
+	for i, conn := range conns {
+		_ = conn.Close()
+		_ = u.peers[i].countConn(-1)
+	}
+}
+
 func (h *Handler) dialPeers(upstream *Upstream, repl *caddy.Replacer, down *layer4.Connection) ([]net.Conn, error) {
 	upConns := make([]net.Conn, 0, len(upstream.peers))
+	// Later peer address resolution and header writes can fail after
+	// earlier dials succeeded. Ownership transfers only on full success.
+	complete := false
+	defer func() {
+		if !complete {
+			upstream.closePeers(upConns)
+		}
+	}()
 
 	for _, p := range upstream.peers {
 		var up net.Conn
@@ -330,8 +343,18 @@ func (h *Handler) dialPeers(upstream *Upstream, repl *caddy.Replacer, down *laye
 				zap.String("upstream", hostPort), zap.Error(err))
 		}
 
+		if err != nil {
+			h.countFailure(p)
+			return nil, err
+		}
+		upConns = append(upConns, up)
+		if err = p.countConn(1); err != nil {
+			h.logger.Error("could not count connection", zap.String("peer_address", addr.String()), zap.Error(err))
+			return nil, err
+		}
+
 		// Send the PROXY protocol header.
-		if err == nil && h.proxyProtocolVersion > 0 {
+		if h.proxyProtocolVersion > 0 {
 			downConn := l4proxyprotocol.GetConn(down)
 			header := proxyproto.HeaderProxyFromAddrs(h.proxyProtocolVersion, downConn.RemoteAddr(), downConn.LocalAddr())
 
@@ -352,7 +375,7 @@ func (h *Handler) dialPeers(upstream *Upstream, repl *caddy.Replacer, down *laye
 							header.DestinationAddr = &net.UDPAddr{IP: net.IP{127, 0, 0, 1}, Port: la.Port, Zone: la.Zone}
 						}
 					}
-					up = &packetProxyProtocolConn{
+					upConns[len(upConns)-1] = &packetProxyProtocolConn{
 						Conn:   up,
 						header: header,
 					}
@@ -364,23 +387,10 @@ func (h *Handler) dialPeers(upstream *Upstream, repl *caddy.Replacer, down *laye
 
 		if err != nil {
 			h.countFailure(p)
-			for _, conn := range upConns {
-				_ = conn.Close()
-			}
 			return nil, err
 		}
-
-		upConns = append(upConns, up)
-
-		err = p.countConn(1)
-		if err != nil {
-			h.logger.Error("could not count connection",
-				zap.String("peer_address", addr.String()),
-				zap.Error(err))
-			return upConns, err
-		}
 	}
-
+	complete = true
 	return upConns, nil
 }
 
