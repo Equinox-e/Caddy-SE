@@ -66,13 +66,17 @@ func (m MatchServerName) Match(hello *tls.ClientHelloInfo) bool {
 		}
 	}
 
-	if repl == nil {
-		repl = caddy.NewReplacer()
-	}
-
 	serverName := asciiServerNameForMatch(hello.ServerName)
 	for _, name := range m {
-		rs := asciiServerNameForMatch(repl.ReplaceAll(name, ""))
+		// Layer 4 often has no TLS context. A literal SNI pattern needs
+		// neither a fresh replacer nor a scan for placeholder values.
+		if strings.ContainsAny(name, "{}") {
+			if repl == nil {
+				repl = caddy.NewReplacer()
+			}
+			name = repl.ReplaceAll(name, "")
+		}
+		rs := asciiServerNameForMatch(name)
 		if certmagic.MatchWildcard(serverName, rs) {
 			return true
 		}

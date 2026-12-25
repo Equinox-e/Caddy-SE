@@ -310,6 +310,16 @@ func (cx *Connection) Replacer() *caddy.Replacer {
 	return cx.repl
 }
 
+// FrozenTCPPrefix returns a read-only view for a synchronous matcher.
+// Never retain it beyond the current Match call. Direct users of Read,
+// wrapped connections and datagrams keep their original read semantics.
+func (cx *Connection) FrozenTCPPrefix() []byte {
+	if _, ok := cx.Conn.(*net.TCPConn); !ok || !cx.matching || cx.isPacketConn {
+		return nil
+	}
+	return cx.MatchingBytes()
+}
+
 // MatchingBytes returns all bytes currently available for matching. This is only intended for reading.
 // Do not write into the slice. It's a view of the internal buffer, and you will likely mess up the connection.
 // Use of this for matching purpose should be accompanied by corresponding error value,

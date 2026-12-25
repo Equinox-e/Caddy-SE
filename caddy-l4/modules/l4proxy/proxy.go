@@ -325,10 +325,10 @@ func (h *Handler) dialPeers(upstream *Upstream, repl *caddy.Replacer, down *laye
 			}
 			up, err = tlsDialWithLocalAddrs(localAddrs, dialNetwork, hostPort, tlsCfg)
 		}
-		h.logger.Debug("dial upstream",
-			zap.String("remote", down.RemoteAddr().String()),
-			zap.String("upstream", hostPort),
-			zap.Error(err))
+		if event := h.logger.Check(zap.DebugLevel, "dial upstream"); event != nil {
+			event.Write(zap.String("remote", down.RemoteAddr().String()),
+				zap.String("upstream", hostPort), zap.Error(err))
+		}
 
 		// Send the PROXY protocol header.
 		if err == nil && h.proxyProtocolVersion > 0 {

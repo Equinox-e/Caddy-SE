@@ -74,6 +74,16 @@ func (m *MatchTLS) Provision(ctx caddy.Context) error {
 
 // Match returns true if the connection is a TLS handshake.
 func (m *MatchTLS) Match(cx *layer4.Connection) (bool, error) {
+	// A single complete handshake can be parsed in place during the
+	// rewindable matching phase. Only the built-in SNI matcher may see
+	// this view. Other matchers could read Conn or retain parsed slices.
+	if len(m.matchers) == 1 {
+		if _, ok := m.matchers[0].(*caddytls.MatchServerName); ok {
+			if raw := singleClientHello(cx.FrozenTCPPrefix()); raw != nil {
+				return m.matchHello(cx, raw)
+			}
+		}
+	}
 	// read the header bytes
 	const recordHeaderLen = 5
 	hdr := make([]byte, recordHeaderLen)
@@ -160,7 +170,24 @@ func (m *MatchTLS) Match(cx *layer4.Connection) (bool, error) {
 		}
 	}
 
-	// parse the ClientHello
+	return m.matchHello(cx, rawHello)
+}
+
+// Require exactly one complete ClientHello in the first TLS record.
+// Incomplete and multi-record handshakes use the existing reader.
+func singleClientHello(b []byte) []byte {
+	if len(b) < 9 || b[0] != 0x16 || b[5] != 1 {
+		return nil
+	}
+	recordLen := int(b[3])<<8 | int(b[4])
+	bodyLen := int(b[6])<<16 | int(b[7])<<8 | int(b[8])
+	if bodyLen > layer4.MaxMatchingBytes || recordLen != bodyLen+4 || recordLen > len(b)-5 {
+		return nil
+	}
+	return b[5 : 5+recordLen : 5+recordLen]
+}
+
+func (m *MatchTLS) matchHello(cx *layer4.Connection, rawHello []byte) (bool, error) {
 	chi := parseRawClientHello(rawHello)
 	chi.Conn = cx
 
@@ -181,10 +208,10 @@ func (m *MatchTLS) Match(cx *layer4.Connection) (bool, error) {
 		}
 	}
 
-	m.logger.Debug("matched",
-		zap.String("remote", cx.RemoteAddr().String()),
-		zap.String("server_name", chi.ServerName),
-	)
+	if event := m.logger.Check(zap.DebugLevel, "matched"); event != nil {
+		event.Write(zap.String("remote", cx.RemoteAddr().String()),
+			zap.String("server_name", chi.ServerName))
+	}
 
 	return true, nil
 }
