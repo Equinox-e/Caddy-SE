@@ -47,6 +47,17 @@ func relayStream(c net.Conn) (readyStream, bool) {
 	return nil, false
 }
 
+// Only unwrapped stream sockets are eligible. Preserve the error and retry
+// semantics of dialPeers: never send application data until dialing succeeds.
+func headerDestination(c net.Conn) io.Writer {
+	if s, ok := relayStream(c); ok {
+		if raw, err := s.SyscallConn(); err == nil {
+			return readyDestination(s, raw)
+		}
+	}
+	return c
+}
+
 func readyCopy(dst io.Writer, src syscall.RawConn, count func(uint64), countRead bool) error {
 	var block *relayBlock
 	var n int
@@ -119,7 +130,7 @@ func (h *Handler) tryReadyRelay(cx *layer4.Connection, peers []net.Conn) bool {
 	}
 
 	// The upstream may speak first. Keep both directions live while replaying
-	// the matched bytes through the regular layer4 reader exactly once.
+	// the matched bytes directly from the layer4 buffer exactly once.
 	var sent atomic.Bool
 	done := make(chan struct{})
 	go func() {
@@ -129,11 +140,9 @@ func (h *Handler) tryReadyRelay(cx *layer4.Connection, peers []net.Conn) bool {
 		}
 		_ = down.CloseWrite()
 	}()
-	if n := len(cx.MatchingBytes()); n > 0 {
-		_, err = io.CopyN(up, cx, int64(n))
-	}
-	if err == nil {
-		_ = readyCopy(readyDestination(up, out), in, cx.RecordKernelRead, true)
+	dst := readyDestination(up, out)
+	if err = cx.WritePrefetchedStream(dst); err == nil {
+		_ = readyCopy(dst, in, cx.RecordKernelRead, true)
 	}
 	sent.Store(true)
 	_ = up.CloseWrite()

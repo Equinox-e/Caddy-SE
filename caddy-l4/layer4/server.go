@@ -189,11 +189,13 @@ func (s *Server) handle(conn net.Conn) {
 
 	cx := WrapConnection(conn, buf, s.logger)
 
-	s.logger.Debug("started handling connection",
-		zap.String("network", cx.LocalAddr().Network()),
-		zap.String("local", cx.LocalAddr().String()),
-		zap.String("remote", cx.RemoteAddr().String()),
-	)
+	if event := s.logger.Check(zap.DebugLevel, "started handling connection"); event != nil {
+		event.Write(
+			zap.String("network", cx.LocalAddr().Network()),
+			zap.String("local", cx.LocalAddr().String()),
+			zap.String("remote", cx.RemoteAddr().String()),
+		)
+	}
 
 	start := time.Now()
 	err := s.compiledRoute.Handle(cx)
@@ -207,14 +209,16 @@ func (s *Server) handle(conn net.Conn) {
 		)
 	}
 
-	s.logger.Debug("stopped handling connection; connection stats",
-		zap.String("network", cx.LocalAddr().Network()),
-		zap.String("local", cx.LocalAddr().String()),
-		zap.String("remote", cx.RemoteAddr().String()),
-		zap.Uint64("read", atomic.LoadUint64(&cx.bytesRead)),
-		zap.Uint64("written", atomic.LoadUint64(&cx.bytesWritten)),
-		zap.Duration("duration", duration),
-	)
+	if event := s.logger.Check(zap.DebugLevel, "stopped handling connection; connection stats"); event != nil {
+		event.Write(
+			zap.String("network", cx.LocalAddr().Network()),
+			zap.String("local", cx.LocalAddr().String()),
+			zap.String("remote", cx.RemoteAddr().String()),
+			zap.Uint64("read", atomic.LoadUint64(&cx.bytesRead)),
+			zap.Uint64("written", atomic.LoadUint64(&cx.bytesWritten)),
+			zap.Duration("duration", duration),
+		)
+	}
 }
 
 // UnmarshalCaddyfile sets up the Server from Caddyfile tokens. Syntax:

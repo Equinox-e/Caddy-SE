@@ -246,7 +246,7 @@ func (pp *packetProxyProtocolConn) Write(p []byte) (int, error) {
 }
 
 func (h *Handler) dialPeers(upstream *Upstream, repl *caddy.Replacer, down *layer4.Connection) ([]net.Conn, error) {
-	upConns := make([]net.Conn, 0, 10)
+	upConns := make([]net.Conn, 0, len(upstream.peers))
 
 	for _, p := range upstream.peers {
 		var up net.Conn
@@ -357,7 +357,7 @@ func (h *Handler) dialPeers(upstream *Upstream, repl *caddy.Replacer, down *laye
 						header: header,
 					}
 				} else {
-					_, err = header.WriteTo(up)
+					_, err = header.WriteTo(headerDestination(up))
 				}
 			}
 		}

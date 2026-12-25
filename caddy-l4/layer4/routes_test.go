@@ -17,6 +17,12 @@ import (
 	"go.uber.org/zap/zaptest/observer"
 )
 
+// These registrations are process-wide, including when tests are repeated.
+func init() {
+	caddy.RegisterModule(&testIoMatcher{})
+	caddy.RegisterModule(&testIoUdpMatcher{})
+}
+
 type testIoMatcher struct{}
 
 func (*testIoMatcher) CaddyModule() caddy.ModuleInfo {
@@ -35,8 +41,6 @@ func (m *testIoMatcher) Match(cx *Connection) (bool, error) {
 func TestMatchingTimeoutWorks(t *testing.T) {
 	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
 	defer cancel()
-
-	caddy.RegisterModule(&testIoMatcher{})
 
 	routes := RouteList{&Route{
 		MatcherSetsRaw: caddyhttp.RawMatcherSets{
@@ -123,8 +127,6 @@ func (m *testIoUdpMatcher) Match(cx *Connection) (bool, error) {
 func TestMatchingTimeoutWorksUDP(t *testing.T) {
 	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
 	defer cancel()
-
-	caddy.RegisterModule(&testIoUdpMatcher{})
 
 	routes := RouteList{&Route{
 		MatcherSetsRaw: caddyhttp.RawMatcherSets{
