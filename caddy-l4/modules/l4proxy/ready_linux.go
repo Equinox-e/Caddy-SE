@@ -58,7 +58,7 @@ func readyCopy(dst io.Writer, src syscall.RawConn, count func(uint64), countRead
 			block = new(relayBlock)
 		}
 		for {
-			n, readErr = unix.Read(int(fd), block[:])
+			n, readErr = readyRead(fd, block[:])
 			if readErr != unix.EINTR {
 				break
 			}
@@ -124,7 +124,7 @@ func (h *Handler) tryReadyRelay(cx *layer4.Connection, peers []net.Conn) bool {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		if e := readyCopy(down, out, cx.RecordKernelWritten, false); e != nil && !sent.Load() {
+		if e := readyCopy(readyDestination(down, in), out, cx.RecordKernelWritten, false); e != nil && !sent.Load() {
 			h.logger.Error("upstream connection", zap.Error(e))
 		}
 		_ = down.CloseWrite()
@@ -133,7 +133,7 @@ func (h *Handler) tryReadyRelay(cx *layer4.Connection, peers []net.Conn) bool {
 		_, err = io.CopyN(up, cx, int64(n))
 	}
 	if err == nil {
-		_ = readyCopy(up, in, cx.RecordKernelRead, true)
+		_ = readyCopy(readyDestination(up, out), in, cx.RecordKernelRead, true)
 	}
 	sent.Store(true)
 	_ = up.CloseWrite()

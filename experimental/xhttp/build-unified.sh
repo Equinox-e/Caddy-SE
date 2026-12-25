@@ -10,8 +10,14 @@ cp libse_xhttp.a ../../cmd/bedolaga-caddy/
 cd ../../cmd/bedolaga-caddy
 export CGO_ENABLED=1 GOAMD64=v1
 tags=nobadger,nomysql,nopgx,netgo,osusergo,se_xhttp
+if [ "${SE_NONBLOCKING:-0}" = 1 ]; then
+    SE_READY_RELAY=1
+fi
 if [ "${SE_READY_RELAY:-0}" = 1 ]; then
     tags="$tags,se_ready"
+fi
+if [ "${SE_NONBLOCKING:-0}" = 1 ]; then
+    tags="$tags,se_nonblocking"
 fi
 # Include the exact library digest in the Go build key, even when only
 # the Rust implementation changed. Verify the TLS handshake before install.

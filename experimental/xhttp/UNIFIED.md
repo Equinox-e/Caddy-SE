@@ -100,6 +100,14 @@ A local stream target may use a Caddy network address such as `unix//run/backend
 
 This experiment targets long-lived, intermittently active connections. Test both low and high concurrency and report the full server memory peak alongside the proxy figure. Rebuild without the flag to disable this path. It can be combined with `SE_DEFER_MARKDOWN=1`.
 
+### Nonblocking stream calls on Linux amd64
+
+Run `SE_NONBLOCKING=1 SE_DEFER_MARKDOWN=1 sh build-unified.sh --pgo` to build the experimental stream path. `SE_NONBLOCKING=1` enables the readiness relay and adds the `se_nonblocking` tag. The flag is a build option. To keep the readiness relay with its original I/O, build with only `SE_READY_RELAY=1` and the same Markdown setting. The default build remains unchanged.
+
+For eligible TCP and Unix stream pairs, each transfer uses a bounded nonblocking receive or send inside a Go RawConn poll callback. The syscall runs without handing the Go execution context to another thread. MSG_DONTWAIT is required on every call. An empty socket still parks in Go's network poller. The writer accounts for partial sends, honors deadlines and uses MSG_NOSIGNAL. A short read can be followed by more immediately available bytes. The relay continues reading until the socket reports EAGAIN or the stream ends. Go still owns both descriptors. The TLS matcher, PROXY header, prefix replay, half-closes and two-direction flow control are unchanged. The embedded HTTP/2 handler has its own I/O path.
+
+The original relay is used on other architectures and with Go race or sanitizer instrumentation. The test suite creates local Unix sockets with a deliberately small send buffer, forces a partial write and a timeout, resumes from the returned count and checks the exact received stream. It also checks closed connections and simultaneous uploads and downloads. Test backpressure and tail latency under the actual deployment workload before enabling the option. On Linux, switching from read/write to recvfrom/sendto changes the meaning of the syscr/syscw counters in /proc/PID/io. Compare delivered bytes, CPU, scheduler statistics and latency across these implementations.
+
 ## Routing a buffered ClientHello
 
 When a complete ClientHello is the only handshake in the first TLS record, the built-in SNI-only matcher can parse it directly from the frozen TCP buffer. The bytes remain available to the next route and the eventual handler. The ordinary reader still handles fragmented records, wrapped connections and custom matchers. A pattern with placeholders is expanded on each match. Literal patterns skip creation of the placeholder resolver.
