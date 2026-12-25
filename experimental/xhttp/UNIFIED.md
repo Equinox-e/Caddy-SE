@@ -49,6 +49,8 @@ https://localhost:7678 {
 
 Validate with `./caddy-se-unified adapt --adapter caddyfile --config ./Caddyfile --validate`. The example disables the admin endpoint. To test live reloads use a protected local admin endpoint instead.
 
+On x86-64 machines missing AES or PCLMULQDQ, the direct handler prefers ChaCha20-Poly1305 when offered. It keeps all ring default suites, including AES-GCM for clients without ChaCha20. Other CPUs keep the default ordering. This applies only to the dedicated rustls handler. The selected ring provider does not implement post-quantum key exchange. Check negotiated suites and compare against a control using the same TLS settings before attributing changes to HTTP/2 processing.
+
 The terminal se_tls handler requires a raw TCP connection. It forwards any bytes prefetched by L4 matching exactly once. It uses rustls, explicit PEM files loaded at provisioning and ALPN h2. Reload the configuration after replacing the certificate. It does not apply Caddy-managed TLS policies, client authentication, HTTP middleware or automatic certificate renewal on that route. It consumes the entire matched connection. Keep other protocols on their own L4 routes. A separate Caddy website can still use the standard TLS stack.
 
 ## Caddy-managed TLS

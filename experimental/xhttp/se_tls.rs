@@ -11,7 +11,26 @@ use tokio_rustls::{TlsAcceptor, rustls::{ServerConfig,pki_types::{pem::PemObject
 pub fn acceptor(chain:&str,key:&str) -> Result<TlsAcceptor,Box<dyn std::error::Error>> {
     let certificates=CertificateDer::pem_file_iter(chain)?.collect::<Result<Vec<_>,_>>()?;
     let key=PrivateKeyDer::from_pem_file(key)?;
-    let mut cfg=ServerConfig::builder().with_no_client_auth().with_single_cert(certificates,key)?;
+    // ring needs both AES and carry-less multiply for fast AES-GCM.
+    // Keep every default suite and the standard TLS versions available.
+    let mut provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    #[cfg(target_arch = "x86_64")]
+    let prefer_chacha = !(std::is_x86_feature_detected!("aes")
+        && std::is_x86_feature_detected!("pclmulqdq"));
+    #[cfg(not(target_arch = "x86_64"))]
+    let prefer_chacha = false;
+    if prefer_chacha {
+        use tokio_rustls::rustls::CipherSuite::*;
+        provider.cipher_suites.sort_by_key(|s| !matches!(s.suite(),
+            TLS13_CHACHA20_POLY1305_SHA256
+            | TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256
+            | TLS_ECDHE_ECDSA_WITH_CHACHA20_POLY1305_SHA256));
+    }
+    let mut cfg = ServerConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()?
+        .with_no_client_auth()
+        .with_single_cert(certificates,key)?;
+    cfg.ignore_client_order = prefer_chacha;
     cfg.alpn_protocols=vec![b"h2".to_vec()];
     Ok(TlsAcceptor::from(Arc::new(cfg)))
 }

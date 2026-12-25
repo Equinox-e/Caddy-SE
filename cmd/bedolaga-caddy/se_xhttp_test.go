@@ -155,7 +155,15 @@ func TestSEDirectTLS(t *testing.T) {
 	defer ln.Close()
 	roots := x509.NewCertPool()
 	roots.AddCert(certServer.Certificate())
-	for _, n := range []int{0, 7, 128} {
+	for _, tc := range []struct {
+		prefix int
+		suite  uint16
+	}{
+		{0, 0}, {7, 0}, {128, 0},
+		{7, tls.TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256},
+		{128, tls.TLS_ECDHE_RSA_WITH_CHACHA20_POLY1305_SHA256},
+	} {
+		n := tc.prefix
 		errch := make(chan error, 1)
 		go func() {
 			raw, err := ln.Accept()
@@ -173,7 +181,12 @@ func TestSEDirectTLS(t *testing.T) {
 			cx := layer4.WrapConnection(raw, b, zap.NewNop())
 			errch <- h.Handle(cx, nil)
 		}()
-		tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}
+		config := &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+		if tc.suite != 0 {
+			config.MaxVersion = tls.VersionTLS12
+			config.CipherSuites = []uint16{tc.suite}
+		}
+		tr := &http.Transport{ForceAttemptHTTP2: true, TLSClientConfig: config}
 		client := &http.Client{Transport: tr, Timeout: 5 * time.Second}
 		body := bytes.Repeat([]byte{0x42}, 65537)
 		resp, err := client.Post("https://"+ln.Addr().String()+"/grpc/Tun", "application/grpc", bytes.NewReader(body))
@@ -186,6 +199,10 @@ func TestSEDirectTLS(t *testing.T) {
 		actual, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		tr.CloseIdleConnections()
+		if tc.suite != 0 && resp.TLS.CipherSuite != tc.suite {
+			t.Fatalf("got %s, expected %s", tls.CipherSuiteName(resp.TLS.CipherSuite), tls.CipherSuiteName(tc.suite))
+		}
+		t.Logf("prefix %d negotiated %s", n, tls.CipherSuiteName(resp.TLS.CipherSuite))
 		if err != nil || resp.StatusCode != 200 || resp.ProtoMajor != 2 || resp.TLS.NegotiatedProtocol != "h2" || !bytes.Equal(body, actual) || resp.Trailer.Get("Grpc-Status") != "0" {
 			t.Fatalf("prefix %d status %d length %d trailers %v error %v", n, resp.StatusCode, len(actual), resp.Trailer, err)
 		}
