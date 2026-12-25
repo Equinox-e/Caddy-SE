@@ -30,10 +30,20 @@ class ToolExecTest(unittest.TestCase):
         class Executed(Exception):
             pass
         for tool, arguments, want in [('/sdk/compile', ['-o', 'object'], '/sdk/compile'), ('/sdk/link', ['-o', 'program'], '/custom/link-r60')]:
-            with self.subTest(tool=tool), patch('sys.argv', ['toolexec.py', '/custom/link-r60', tool, *arguments]), patch('os.execv', side_effect=Executed) as execute:
+            with self.subTest(tool=tool), patch('sys.platform', 'linux'), patch('sys.argv', ['toolexec.py', '/custom/link-r60', tool, *arguments]), patch('os.execv', side_effect=Executed) as execute:
                 with self.assertRaises(Executed):
                     runpy.run_path(str(Path(__file__).with_name('toolexec.py')), run_name='__main__')
                 execute.assert_called_once_with(want, [want, *arguments])
+
+    def test_windows_waits_for_exact_child_and_returns_its_exit_code(self):
+        for tool, expect in [('link.exe', 'selected.exe'), ('compile.exe', 'compile.exe')]:
+            argv = ['toolexec.py', 'selected.exe', tool, '-o', 'file with spaces']
+            with self.subTest(tool=tool), patch('sys.platform', 'win32'), patch('sys.argv', argv), \
+                    patch('subprocess.call', return_value=17) as call:
+                with self.assertRaises(SystemExit) as result:
+                    runpy.run_path(str(Path(__file__).with_name('toolexec.py')), run_name='__main__')
+                self.assertEqual(result.exception.code, 17)
+                call.assert_called_once_with([expect, '-o', 'file with spaces'])
 
 
 if __name__ == '__main__':

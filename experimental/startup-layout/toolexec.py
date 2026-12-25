@@ -6,7 +6,7 @@ import subprocess
 import sys
 
 linker, tool, *arguments = sys.argv[1:]
-if Path(tool).name == 'link':
+if Path(tool).name in ('link', 'link.exe'):
     if arguments == ['-V=full']:
         version = subprocess.check_output([linker, '-V=full'], text=True).strip()
         _, separator, release = version.partition(' version ')
@@ -16,4 +16,7 @@ if Path(tool).name == 'link':
         print(f'link version {release} bedolaga-startup-layout-{digest}')
         sys.exit(0)
     tool = linker
+if sys.platform == 'win32':
+    # Windows execv can return to the Go driver before the child exits.
+    sys.exit(subprocess.call([tool, *arguments]))
 os.execv(tool, [tool, *arguments])

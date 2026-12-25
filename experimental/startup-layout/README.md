@@ -48,3 +48,21 @@ The first linker test container had a no-exec temporary mount, and the first Cad
 The independent source audit reproduces the complete generated overlay byte-for-byte from the pinned SDK. The preparer now explicitly emits LF for JSON metadata on Windows as well as Linux; this portability correction does not change the qualified Linux Go inputs. Linker/source archive SHA256 `520f259577b40649ae88031f7bf920323458b8c0955b66f782685ec9251ce518` (22,252,182 bytes), build/test archive `da218ce954ebc1cd03072d7c916f494c1873630e53eb25bfcc2cc2eea1e0c185` (6,025,873 bytes). All failed attempts remain in the evidence.
 
 The experimental complete image `sha256:880c450fc98ce14ecef1ad792faec453914c81a52d89e3dd1b1ccdf7bac172cb` changes only `/caddy` against the previous experimental image. Files, permissions, UID, entrypoint, supervisor and native frontend are preserved. Stock Xray is supplied as the unchanged separate executable. Export archive SHA256 `5278536fb96fa5509d930dbd00228a399c68399a10f077df6499489caf5af245` (51,435,005 bytes); independent verification checks the OCI manifest ID, config and every compressed/uncompressed layer digest. This establishes image identity, not performance acceptance or default promotion.
+
+## External linking with the unified router
+
+The separate `prepare-external.py` experiment applies the same stable ordering to an externally linked Linux amd64 executable with DWARF disabled. The original internal-link preparation above is unchanged. The new script checks the installed Go version and the SHA-256 of the linker source. It creates private build inputs and leaves the installed SDK unchanged. The host builds the linker first. For an SDK installed in a Go module cache, use a temporary GOMODCACHE only for the two standard-library commands below.
+
+```sh
+# Run in experimental/startup-layout with the host Go 1.27.2 toolchain.
+work=$(mktemp -d)
+python3 prepare-external.py "$work/layout"
+python3 test_toolexec.py
+GOMODCACHE="$work/mod" go test -overlay "$work/layout/overlay.json" -run TestBedolagaStartupOrder -count=1 cmd/link/internal/ld
+GOMODCACHE="$work/mod" go build -trimpath -overlay "$work/layout/overlay.json" -o "$work/link-se" cmd/link
+# Add this argument to the final unified go build in the same shell.
+wrapper="python3 \"$PWD/toolexec.py\" \"$work/link-se\""
+# go build -toolexec "$wrapper" -ldflags "-s -w" ...
+```
+
+The Windows host wrapper handles link.exe and propagates child exit status synchronously. A Linux amd64 cross-build retained the module inventory and passed the L4 relay and unified TLS tests. Two 36-second gRPC comparisons with stock Xray, 96 slots and 128 KiB each way showed less than 1 MiB lower peak sampled joint PSS. Whole-stack CPU changed by +2.2% and −0.8%. Total p99 changed by +71.7% and −4.3%. These pairs do not establish a stable benefit. The unified build continues to use the standard linker.
