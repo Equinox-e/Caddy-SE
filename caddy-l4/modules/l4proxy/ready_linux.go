@@ -27,7 +27,27 @@ func releaseBlock(p *relayBlock) {
 	}
 }
 
-func readyCopy(dst *net.TCPConn, src syscall.RawConn, count func(uint64), countRead bool) error {
+type readyStream interface {
+	net.Conn
+	syscall.Conn
+	CloseWrite() error
+}
+
+// Accept only unwrapped streams. Unix datagrams and SOCK_SEQPACKET
+// preserve message boundaries and must use the existing packet path.
+func relayStream(c net.Conn) (readyStream, bool) {
+	switch c := c.(type) {
+	case *net.TCPConn:
+		return c, true
+	case *net.UnixConn:
+		if a, ok := c.RemoteAddr().(*net.UnixAddr); ok && a != nil && a.Net == "unix" {
+			return c, true
+		}
+	}
+	return nil, false
+}
+
+func readyCopy(dst io.Writer, src syscall.RawConn, count func(uint64), countRead bool) error {
 	var block *relayBlock
 	var n int
 	var readErr error
@@ -82,7 +102,7 @@ func (h *Handler) tryReadyRelay(cx *layer4.Connection, peers []net.Conn) bool {
 	if !ok {
 		return false
 	}
-	up, ok := peers[0].(*net.TCPConn)
+	up, ok := relayStream(peers[0])
 	if !ok {
 		return false
 	}

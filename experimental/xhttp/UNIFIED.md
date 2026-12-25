@@ -90,11 +90,13 @@ Run `SE_DEFER_MARKDOWN=1 sh build-unified.sh --pgo` from this directory on Linux
 
 The build uses a temporary copy of Chroma v2.24.1, a separate Go module file and an overlay for the Caddy template helper. It checks the dependency graph before patching. Review the initialization order and all registry consumers when upgrading dependencies. The regular build is unchanged. The SE process can separately be run with `GOGC=25` to test the tradeoff between collection work and peak heap usage. This setting is independent of the build flag.
 
-## Optional TCP relay on Linux
+## Optional stream relay on Linux
 
-With `SE_READY_RELAY=1 sh build-unified.sh --pgo`, a single downstream TCP socket and a single TCP upstream use the Go network poller with a buffer borrowed for each read. On EAGAIN the buffer is returned before the goroutine waits. While a write is blocked the relay holds its chunk until that write completes. The cache keeps at most four idle 32 KiB buffers across listeners. This is a cache limit only. Size memory for simultaneous writes under backpressure.
+With `SE_READY_RELAY=1 sh build-unified.sh --pgo`, a single downstream TCP socket and a single TCP or Unix stream upstream use the Go network poller with a buffer borrowed for each read. On EAGAIN the buffer is returned before the goroutine waits. While a write is blocked the relay holds its chunk until that write completes. The cache keeps at most four idle 32 KiB buffers across listeners. This is a cache limit only. Size memory for simultaneous writes under backpressure.
 
-The path replays any bytes consumed during matching once, then forwards raw TCP in both directions. Each read direction propagates EOF with a half-close. No additional pipe descriptors are required. Wrapped sockets, UDP, multiple upstreams and kernel relay paths retain their existing handling. Traffic terminated by se_tls uses the embedded router separately.
+The path replays any bytes consumed during matching once, then forwards the stream in both directions. Each read direction propagates EOF with a half-close. No additional pipe descriptors are required. Wrapped sockets, UDP, Unix datagrams, Unix sequenced packets, multiple upstreams and kernel relay paths retain their existing handling. Traffic terminated by se_tls uses the embedded router separately.
+
+A local stream target may use a Caddy network address such as `unix//run/backend/stream.sock`. Restrict access to the socket directory to the two services. When using PROXY v2, enable it at both ends and verify the source address in the receiving service. The listener must accept the header only from a trusted proxy. Do not rely on filesystem permissions for Linux abstract sockets.
 
 This experiment targets long-lived, intermittently active connections. Test both low and high concurrency and report the full server memory peak alongside the proxy figure. Rebuild without the flag to disable this path. It can be combined with `SE_DEFER_MARKDOWN=1`.
 
