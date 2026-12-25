@@ -9,7 +9,7 @@ import sys
 module = "github.com/alecthomas/chroma/v2"
 work = Path(sys.argv[1]).resolve()
 # Reject dependency graph changes that would bypass the one guarded entry point.
-tags = "nobadger,nomysql,nopgx,netgo,osusergo,se_xhttp"
+tags = sys.argv[2] if len(sys.argv) > 2 else "nobadger,nomysql,nopgx,netgo,osusergo,se_xhttp"
 graph = subprocess.check_output(
     ["go", "list", "-deps", "-tags", tags, "-f", '{{.ImportPath}} {{join .Imports " "}}', "."],
     text=True,

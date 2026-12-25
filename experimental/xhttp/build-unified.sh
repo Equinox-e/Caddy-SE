@@ -10,6 +10,9 @@ cp libse_xhttp.a ../../cmd/bedolaga-caddy/
 cd ../../cmd/bedolaga-caddy
 export CGO_ENABLED=1 GOAMD64=v1
 tags=nobadger,nomysql,nopgx,netgo,osusergo,se_xhttp
+if [ "${SE_READY_RELAY:-0}" = 1 ]; then
+    tags="$tags,se_ready"
+fi
 # Include the exact library digest in the Go build key, even when only
 # the Rust implementation changed. Verify the TLS handshake before install.
 digest=$(sha256sum libse_xhttp.a | cut -d' ' -f1)
@@ -18,8 +21,11 @@ set --
 if [ "${SE_DEFER_MARKDOWN:-0}" = 1 ]; then
     assets=$(mktemp -d)
     trap 'rm -rf -- "$assets"' EXIT
-    python3 ../../experimental/xhttp/defer-markdown.py "$assets"
+    python3 ../../experimental/xhttp/defer-markdown.py "$assets" "$tags"
     set -- "-modfile=$assets/assets.mod" "-overlay=$assets/overlay.json"
+fi
+if [ "${SE_READY_RELAY:-0}" = 1 ]; then
+    go test "$@" -count=1 -trimpath -tags "$tags" -run '^Test(Ready|ProxyFastPath)' github.com/mholt/caddy-l4/modules/l4proxy
 fi
 go test "$@" -count=1 -trimpath -tags "$tags" -run '^TestSE' .
 go build "$@" -trimpath -tags "$tags" -ldflags "-s -w" -o ../../caddy-se-unified .

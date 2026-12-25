@@ -386,7 +386,7 @@ func (h *Handler) dialPeers(upstream *Upstream, repl *caddy.Replacer, down *laye
 
 // proxy proxies the downstream connection to all upstream connections.
 func (h *Handler) proxy(down *layer4.Connection, upConns []net.Conn) {
-	if h.tryKernelBidir(down, upConns) {
+	if h.tryKernelBidir(down, upConns) || h.tryReadyRelay(down, upConns) {
 		return
 	}
 	// every time we read from downstream, we write

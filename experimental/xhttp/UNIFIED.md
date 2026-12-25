@@ -90,6 +90,14 @@ Run `SE_DEFER_MARKDOWN=1 sh build-unified.sh --pgo` from this directory on Linux
 
 The build uses a temporary copy of Chroma v2.24.1, a separate Go module file and an overlay for the Caddy template helper. It checks the dependency graph before patching. Review the initialization order and all registry consumers when upgrading dependencies. The regular build is unchanged. The SE process can separately be run with `GOGC=25` to test the tradeoff between collection work and peak heap usage. This setting is independent of the build flag.
 
+## Optional TCP relay on Linux
+
+With `SE_READY_RELAY=1 sh build-unified.sh --pgo`, a single downstream TCP socket and a single TCP upstream use the Go network poller with a buffer borrowed for each read. On EAGAIN the buffer is returned before the goroutine waits. While a write is blocked the relay holds its chunk until that write completes. The cache keeps at most four idle 32 KiB buffers across listeners. This is a cache limit only. Size memory for simultaneous writes under backpressure.
+
+The path replays any bytes consumed during matching once, then forwards raw TCP in both directions. Each read direction propagates EOF with a half-close. No additional pipe descriptors are required. Wrapped sockets, UDP, multiple upstreams and kernel relay paths retain their existing handling. Traffic terminated by se_tls uses the embedded router separately.
+
+This experiment targets long-lived, intermittently active connections. Test both low and high concurrency and report the full server memory peak alongside the proxy figure. Rebuild without the flag to disable this path. It can be combined with `SE_DEFER_MARKDOWN=1`.
+
 ## Measurement
 
 Measure the entire server cgroup containing the proxy and stock Xray. Compare matching payloads with clients and origins outside the server cgroup. Report both a control with a separate L4 hop and a direct TLS control. Record direction-specific p99, CPU time, peak memory, throughput, socket counts, file descriptors, errors and throttling in both CPU assignments. A warm cgroup can omit file pages charged to another cgroup, so also check process memory mappings. A successful TLS smoke test alone does not establish production parity.
