@@ -1,6 +1,8 @@
 # Caddy SE XHTTP · ead1040b
 
-This Linux component serves loopback h2c behind a trusted TLS endpoint. Keep a separate Caddy or equivalent for certificates, L4 and static files. It does not read a Caddyfile. Do not bind it to a public interface. Use separate ports for the fallback and listener to avoid a loop.
+[Experimental single-process Caddy with TLS and L4](UNIFIED.md)
+
+The standalone Linux component serves loopback h2c behind a trusted TLS endpoint. Keep a separate Caddy or equivalent for certificates, L4 and static files. It does not read a Caddyfile. Do not bind it to a public interface. Use separate ports for the fallback and listener to avoid a loop.
 
 [Release](https://github.com/Equinox-e/Caddy-SE/releases/tag/xhttp-ead1040b) · [Paired results](../../docs/XHTTP.md)
 
