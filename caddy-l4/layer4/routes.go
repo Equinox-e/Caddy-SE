@@ -44,7 +44,7 @@ type Route struct {
 	HandlersRaw []json.RawMessage `json:"handle,omitempty" caddy:"namespace=layer4.handlers inline_key=handler"`
 
 	matcherSets    MatcherSets
-	middleware     []Middleware
+	handlers       Handlers
 	needsUnreadTCP bool
 }
 
@@ -75,10 +75,36 @@ func (r *Route) Provision(ctx caddy.Context) error {
 		}
 		handlers = append(handlers, handler)
 	}
-	for _, midhandler := range handlers {
-		r.middleware = append(r.middleware, wrapHandler(midhandler))
-	}
+	r.handlers = handlers
 	return nil
+}
+
+// A route runs synchronously. A handler can replace the connection, call
+// next more than once, or stop routing without calling next. Only the last
+// connection forwarded to the end of the chain is used by the next route.
+type routeContinuation struct {
+	cx     *Connection
+	called bool
+}
+
+func (end *routeContinuation) Handle(cx *Connection) error {
+	end.cx, end.called = cx, true
+	return nil
+}
+
+// Keep the continuation local to one invocation. A one-handler route
+// (typically a terminal proxy) needs no closures or middleware adapters.
+func (r *Route) dispatch(cx *Connection) (*Connection, bool, error) {
+	if len(r.handlers) == 0 {
+		return cx, true, nil
+	}
+	var end routeContinuation
+	var next Handler = &end
+	for _, h := range slices.Backward(r.handlers[1:]) {
+		next = wrapHandler(h)(next)
+	}
+	err := r.handlers[0].Handle(cx, next)
+	return end.cx, end.called, err
 }
 
 // RouteList is a list of connection routes that can create
@@ -205,30 +231,11 @@ func (routes RouteList) Compile(logger *zap.Logger, matchingTimeout time.Duratio
 						return err
 					}
 
-					isTerminal := true
-					lastHandler := HandlerFunc(func(conn *Connection) error {
-						// Catch potentially wrapped connection to use it as input for the next round of route matching.
-						// This is for example required for matchers after a tls handler.
-						cx = conn
-						// If this handler is called all handlers before where not terminal
-						isTerminal = false
-						return nil
-					})
-					// compile the route handler stack with lastHandler being called last
-					handler := wrapHandler(forwardNextHandler{})(lastHandler)
-					for _, v := range slices.Backward(route.middleware) {
-						handler = v(handler)
-					}
-					err = handler.Handle(cx)
-					if err != nil {
+					resume, proceed, err := route.dispatch(cx)
+					if err != nil || !proceed {
 						return err
 					}
-
-					// If handler is terminal we stop routing,
-					// otherwise we try the next handler.
-					if isTerminal {
-						return nil
-					}
+					cx = resume
 				} else {
 					// update the last index to search for unmatched matchers.
 					if i >= lastNeedsMoreIdx {
