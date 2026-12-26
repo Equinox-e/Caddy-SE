@@ -90,6 +90,12 @@ Run `SE_DEFER_MARKDOWN=1 sh build-unified.sh --pgo` from this directory on Linux
 
 The build uses a temporary copy of Chroma v2.24.1, a separate Go module file and an overlay for the Caddy template helper. It checks the dependency graph before patching. Review the initialization order and all registry consumers when upgrading dependencies. The regular build is unchanged. The SE process can separately be run with `GOGC=25` to test the tradeoff between collection work and peak heap usage. This setting is independent of the build flag.
 
+## Optional deferred text tables
+
+Run `SE_DEFER_TEXT=1 SE_NONBLOCKING=1 sh build-unified.sh` on Linux amd64 to combine the nonblocking relay with deferred text processing. This option includes `SE_DEFER_MARKDOWN=1`. The build creates private copies of the pinned Goldmark, Blackfriday, Smallstep CLI utilities and Semver modules. It defers 39 regular expressions, a Unicode folding table and HTML entity lookups until first use. Certificate handling and the available Caddy modules stay the same.
+
+This trades startup allocations for work on the first relevant call. Measure cold requests separately on template-heavy sites. Go's `sync.OnceValue` shares each initialized object across concurrent requests. The build tests concurrent first use in a fresh process. For dependency upgrades, review the private identifiers, compiler calls and all uses before updating the version and read-count checks in `defer-text.py`. Run the upstream tests with the generated module file. Unset `SE_DEFER_TEXT` to build without this option.
+
 ## Optional stream relay on Linux
 
 With `SE_READY_RELAY=1 sh build-unified.sh --pgo`, a single downstream TCP socket and a single TCP or Unix stream upstream use the Go network poller with a buffer borrowed for each read. On EAGAIN the buffer is returned before the goroutine waits. While a write is blocked the relay holds its chunk until that write completes. The cache keeps at most four idle 32 KiB buffers across listeners. This is a cache limit only. Size memory for simultaneous writes under backpressure.

@@ -24,11 +24,20 @@ fi
 digest=$(sha256sum libse_xhttp.a | cut -d' ' -f1)
 export CGO_CFLAGS="${CGO_CFLAGS:-} -DSE_XHTTP_LIB_$digest"
 set --
+if [ "${SE_DEFER_TEXT:-0}" = 1 ]; then
+    SE_DEFER_MARKDOWN=1
+fi
 if [ "${SE_DEFER_MARKDOWN:-0}" = 1 ]; then
     assets=$(mktemp -d)
     trap 'rm -rf -- "$assets"' EXIT
     python3 ../../experimental/xhttp/defer-markdown.py "$assets" "$tags"
+    if [ "${SE_DEFER_TEXT:-0}" = 1 ]; then
+        python3 ../../experimental/xhttp/defer-text.py "$assets"
+    fi
     set -- "-modfile=$assets/assets.mod" "-overlay=$assets/overlay.json"
+    if [ "${SE_DEFER_TEXT:-0}" = 1 ]; then
+        go test "$@" -count=1 -trimpath -tags "$tags" -run '^TestSETextFirstUse$' .
+    fi
 fi
 if [ "${SE_READY_RELAY:-0}" = 1 ]; then
     go test "$@" -count=1 -trimpath -tags "$tags" -run '^Test(Ready|ProxyFastPath)' github.com/mholt/caddy-l4/modules/l4proxy
