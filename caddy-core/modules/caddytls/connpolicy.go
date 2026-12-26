@@ -266,6 +266,34 @@ type HandshakeContext interface {
 	HandshakeContext(*tls.ClientHelloInfo) (context.Context, error)
 }
 
+func (p *ConnectionPolicy) certificateGetter(tlsApp *TLS) func(*tls.ClientHelloInfo) (*tls.Certificate, error) {
+	return func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		// Resolve the current automation policy on every handshake, including
+		// after a policy rebuild. Only connection-specific overrides need a
+		// private copy. Never change the shared automation configuration.
+		cfg := tlsApp.getConfigForName(hello.ServerName)
+		if p.CertSelection != nil || p.DefaultSNI != cfg.DefaultServerName || p.FallbackSNI != cfg.FallbackServerName {
+			local := *cfg
+			if p.CertSelection != nil {
+				local.CertSelection = p.CertSelection
+			}
+			local.DefaultServerName = p.DefaultSNI
+			local.FallbackServerName = p.FallbackSNI
+			cfg = &local
+		}
+		ctx := hello.Context()
+		if p.handshakeContext != nil {
+			// The callback can run concurrently for different connections.
+			var err error
+			ctx, err = p.handshakeContext.HandshakeContext(hello)
+			if err != nil {
+				return nil, fmt.Errorf("handshake context: %v", err)
+			}
+		}
+		return cfg.GetCertificateWithContext(ctx, hello)
+	}
+}
+
 func (p *ConnectionPolicy) buildStandardTLSConfig(ctx caddy.Context) error {
 	tlsAppIface, err := ctx.App("tls")
 	if err != nil {
@@ -278,46 +306,10 @@ func (p *ConnectionPolicy) buildStandardTLSConfig(ctx caddy.Context) error {
 	// so the user-provided config can fill them in; then we will
 	// fill in a default config at the end if they are still unset
 	cfg := &tls.Config{
-		NextProtos: p.ALPN,
-		GetCertificate: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
-			// TODO: I don't love how this works: we pre-build certmagic configs
-			// so that handshakes are faster. Unfortunately, certmagic configs are
-			// comprised of settings from both a TLS connection policy and a TLS
-			// automation policy. The only two fields (as of March 2020; v2 beta 17)
-			// of a certmagic config that come from the TLS connection policy are
-			// CertSelection and DefaultServerName, so an automation policy is what
-			// builds the base certmagic config. Since the pre-built config is
-			// shared, I don't think we can change any of its fields per-handshake,
-			// hence the awkward shallow copy (dereference) here and the subsequent
-			// changing of some of its fields. I'm worried this dereference allocates
-			// more at handshake-time, but I don't know how to practically pre-build
-			// a certmagic config for each combination of conn policy + automation policy...
-			cfg := *tlsApp.getConfigForName(hello.ServerName)
-			if p.CertSelection != nil {
-				// you would think we could just set this whether or not
-				// p.CertSelection is nil, but that leads to panics if
-				// it is, because cfg.CertSelection is an interface,
-				// so it will have a non-nil value even if the actual
-				// value underlying it is nil (sigh)
-				cfg.CertSelection = p.CertSelection
-			}
-			cfg.DefaultServerName = p.DefaultSNI
-			cfg.FallbackServerName = p.FallbackSNI
-
-			// TODO: experimental: if a handshake context module is configured, allow it
-			// to modify the context before passing it into CertMagic's GetCertificate
-			ctx := hello.Context()
-			if p.handshakeContext != nil {
-				ctx, err = p.handshakeContext.HandshakeContext(hello)
-				if err != nil {
-					return nil, fmt.Errorf("handshake context: %v", err)
-				}
-			}
-
-			return cfg.GetCertificateWithContext(ctx, hello)
-		},
-		MinVersion: tls.VersionTLS12,
-		MaxVersion: tls.VersionTLS13,
+		NextProtos:     p.ALPN,
+		GetCertificate: p.certificateGetter(tlsApp),
+		MinVersion:     tls.VersionTLS12,
+		MaxVersion:     tls.VersionTLS13,
 	}
 
 	// session tickets support
