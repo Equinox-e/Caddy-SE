@@ -78,9 +78,16 @@ func (m *MatchTLS) Match(cx *layer4.Connection) (bool, error) {
 	// rewindable matching phase. Only the built-in SNI matcher may see
 	// this view. Other matchers could read Conn or retain parsed slices.
 	if len(m.matchers) == 1 {
-		if _, ok := m.matchers[0].(*caddytls.MatchServerName); ok {
+		if sni, ok := m.matchers[0].(*caddytls.MatchServerName); ok && sni != nil {
 			if raw := singleClientHello(cx.FrozenTCPPrefix()); raw != nil {
-				return m.matchHello(cx, raw)
+				chi := readClientHello(raw, true)
+				chi.Conn = cx
+				setHelloPlaceholders(cx, &chi)
+				if !sni.Match(&chi.ClientHelloInfo) {
+					return false, nil
+				}
+				m.logMatch(cx, chi.ServerName)
+				return true, nil
 			}
 		}
 	}
@@ -191,10 +198,7 @@ func (m *MatchTLS) matchHello(cx *layer4.Connection, rawHello []byte) (bool, err
 	chi := parseRawClientHello(rawHello)
 	chi.Conn = cx
 
-	// also add values to the replacer
-	repl := cx.Replacer()
-	repl.Set(tlsServerNameReplKey, chi.ServerName)
-	repl.Set(tlsVersionReplKey, caddytls.ProtocolName(chi.Version))
+	setHelloPlaceholders(cx, &chi)
 
 	for _, matcher := range m.matchers {
 		// TODO: even though we have more data than the standard lib's
@@ -208,12 +212,21 @@ func (m *MatchTLS) matchHello(cx *layer4.Connection, rawHello []byte) (bool, err
 		}
 	}
 
+	m.logMatch(cx, chi.ServerName)
+	return true, nil
+}
+
+func setHelloPlaceholders(cx *layer4.Connection, chi *ClientHelloInfo) {
+	repl := cx.Replacer()
+	repl.Set(tlsServerNameReplKey, chi.ServerName)
+	repl.Set(tlsVersionReplKey, caddytls.ProtocolName(chi.Version))
+}
+
+func (m *MatchTLS) logMatch(cx *layer4.Connection, name string) {
 	if event := m.logger.Check(zap.DebugLevel, "matched"); event != nil {
 		event.Write(zap.String("remote", cx.RemoteAddr().String()),
-			zap.String("server_name", chi.ServerName))
+			zap.String("server_name", name))
 	}
-
-	return true, nil
 }
 
 // UnmarshalCaddyfile sets up the MatchTLS from Caddyfile tokens. Syntax:

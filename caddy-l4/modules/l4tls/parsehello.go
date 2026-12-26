@@ -31,12 +31,18 @@ import (
 // This code has been modified since then.
 
 func parseRawClientHello(data []byte) (info ClientHelloInfo) {
-	defer func() {
-		if len(info.SupportedVersions) == 0 {
-			info.SupportedVersions = supportedVersionsFromMax(info.Version)
-		}
-	}()
+	info = readClientHello(data, false)
+	if len(info.SupportedVersions) == 0 {
+		info.SupportedVersions = supportedVersionsFromMax(info.Version)
+	}
+	return info
+}
 
+// readClientHello walks the same fields and length checks in both modes.
+// For a built-in SNI-only rule, only ServerName and Version are consumed.
+// Avoid building lists of extensions, protocols and other unused metadata.
+// The ordinary path still provides all fields to arbitrary TLS matchers.
+func readClientHello(data []byte, sniOnly bool) (info ClientHelloInfo) {
 	s := cryptobyte.String(data)
 
 	if !s.Skip(4) || // message type and uint24 length field
@@ -57,7 +63,9 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 		if suite == scsvRenegotiation {
 			info.SecureRenegotiationSupported = true
 		}
-		info.CipherSuites = append(info.CipherSuites, suite)
+		if !sniOnly {
+			info.CipherSuites = append(info.CipherSuites, suite)
+		}
 	}
 
 	if !readUint8LengthPrefixed(&s, &info.CompressionMethods) {
@@ -83,7 +91,9 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 		}
 
 		// record that client advertised support for this extension
-		info.Extensions = append(info.Extensions, extension)
+		if !sniOnly {
+			info.Extensions = append(info.Extensions, extension)
+		}
 
 		switch extension {
 		case extensionServerName:
@@ -134,7 +144,9 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 				if !curves.ReadUint16(&curve) {
 					return
 				}
-				info.SupportedCurves = append(info.SupportedCurves, tls.CurveID(curve))
+				if !sniOnly {
+					info.SupportedCurves = append(info.SupportedCurves, tls.CurveID(curve))
+				}
 			}
 		case extensionSupportedPoints:
 			// RFC 4492, Section 5.1.2
@@ -157,8 +169,10 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 				if !sigAndAlgs.ReadUint16(&sigAndAlg) {
 					return
 				}
-				info.SignatureSchemes = append(
-					info.SignatureSchemes, tls.SignatureScheme(sigAndAlg))
+				if !sniOnly {
+					info.SignatureSchemes = append(
+						info.SignatureSchemes, tls.SignatureScheme(sigAndAlg))
+				}
 			}
 		case extensionSignatureAlgorithmsCert:
 			// RFC 8446, Section 4.2.3
@@ -171,8 +185,10 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 				if !sigAndAlgs.ReadUint16(&sigAndAlg) {
 					return
 				}
-				info.SupportedSchemesCert = append(
-					info.SupportedSchemesCert, tls.SignatureScheme(sigAndAlg))
+				if !sniOnly {
+					info.SupportedSchemesCert = append(
+						info.SupportedSchemesCert, tls.SignatureScheme(sigAndAlg))
+				}
 			}
 		case extensionRenegotiationInfo:
 			// RFC 5746, Section 3.2
@@ -191,7 +207,9 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 				if !protoList.ReadUint8LengthPrefixed(&proto) || proto.Empty() {
 					return
 				}
-				info.SupportedProtos = append(info.SupportedProtos, string(proto))
+				if !sniOnly {
+					info.SupportedProtos = append(info.SupportedProtos, string(proto))
+				}
 			}
 		case extensionSCT:
 			// RFC 6962, Section 3.3.1
@@ -207,7 +225,9 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 				if !versList.ReadUint16(&vers) {
 					return
 				}
-				info.SupportedVersions = append(info.SupportedVersions, vers)
+				if !sniOnly {
+					info.SupportedVersions = append(info.SupportedVersions, vers)
+				}
 			}
 		case extensionCookie:
 			// RFC 8446, Section 4.2.2
@@ -228,7 +248,9 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 					len(ks.Data) == 0 {
 					return
 				}
-				info.KeyShares = append(info.KeyShares, ks)
+				if !sniOnly {
+					info.KeyShares = append(info.KeyShares, ks)
+				}
 			}
 		case extensionEarlyData:
 			// RFC 8446, Section 4.2.10
@@ -254,7 +276,9 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 					len(psk.label) == 0 {
 					return
 				}
-				info.PSKIdentities = append(info.PSKIdentities, psk)
+				if !sniOnly {
+					info.PSKIdentities = append(info.PSKIdentities, psk)
+				}
 			}
 			var binders cryptobyte.String
 			if !extData.ReadUint16LengthPrefixed(&binders) || binders.Empty() {
@@ -266,7 +290,9 @@ func parseRawClientHello(data []byte) (info ClientHelloInfo) {
 					len(binder) == 0 {
 					return
 				}
-				info.PSKBinders = append(info.PSKBinders, binder)
+				if !sniOnly {
+					info.PSKBinders = append(info.PSKBinders, binder)
+				}
 			}
 		default:
 			// Ignore unknown extensions.

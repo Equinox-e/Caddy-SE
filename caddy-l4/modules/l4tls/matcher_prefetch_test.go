@@ -209,3 +209,45 @@ func TestSESameSNIAsWrappedReader(t *testing.T) {
 		}
 	}
 }
+
+func TestSEHelloRoutingFields(t *testing.T) {
+	raw := seHello(t)[5:]
+	ref := parseRawClientHello(raw)
+	if ref.ServerName != "stage.example" || len(ref.SupportedProtos) != 2 || len(ref.CipherSuites) == 0 ||
+		len(ref.SupportedVersions) == 0 || len(ref.Extensions) == 0 || len(ref.SignatureSchemes) == 0 {
+		t.Fatal("expected a full ClientHello with SNI, ALPN and TLS metadata")
+	}
+	check := func(b []byte) {
+		t.Helper()
+		want := parseRawClientHello(b)
+		got := readClientHello(b, true)
+		if got.ServerName != want.ServerName || got.Version != want.Version {
+			t.Fatalf("length %d: routing fields %q/%d, expected %q/%d", len(b), got.ServerName, got.Version, want.ServerName, want.Version)
+		}
+		if len(got.CipherSuites)+len(got.Extensions)+len(got.SupportedProtos)+len(got.SignatureSchemes)+
+			len(got.SupportedVersions)+len(got.SupportedCurves)+len(got.KeyShares)+len(got.PSKIdentities)+
+			len(got.PSKBinders)+len(got.SupportedSchemesCert) != 0 {
+			t.Fatal("unexpected list in routing mode")
+		}
+	}
+	for i := 0; i <= len(raw); i++ {
+		check(raw[:i])
+	}
+	// The compact result must not borrow the name from the replay buffer.
+	hello := readClientHello(raw, true)
+	clear(raw)
+	if hello.ServerName != ref.ServerName {
+		t.Fatal("retained a view of the connection buffer")
+	}
+}
+
+func TestSEHelloRoutingWithoutSNI(t *testing.T) {
+	// An ordinary legacy ClientHello without an extensions block.
+	body := append([]byte{3, 3}, make([]byte, 32)...)
+	body = append(body, 0, 0, 2, 0, 47, 1, 0)
+	raw := append([]byte{1, 0, 0, byte(len(body))}, body...)
+	got, want := readClientHello(raw, true), parseRawClientHello(raw)
+	if got.ServerName != "" || got.Version != tls.VersionTLS12 || got.Version != want.Version || len(want.SupportedVersions) == 0 {
+		t.Fatal("lost the legacy version or inferred a name")
+	}
+}
