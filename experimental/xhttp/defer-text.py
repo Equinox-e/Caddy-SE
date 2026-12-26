@@ -19,7 +19,11 @@ def copy_module(module, version, name):
         raise RuntimeError(f"review dependency {module} before deferring its tables")
     dest = work / name
     shutil.copytree(info["Dir"], dest, copy_function=shutil.copyfile)
-    replacements.append(f'replace {module} => {json.dumps(dest.as_posix(), ensure_ascii=False)}\n')
+    try:
+        location = "./" + dest.relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        location = dest.as_posix()
+    replacements.append(f'replace {module} => {json.dumps(location, ensure_ascii=False)}\n')
     return dest
 
 

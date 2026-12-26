@@ -28,7 +28,7 @@ if [ "${SE_DEFER_TEXT:-0}" = 1 ]; then
     SE_DEFER_MARKDOWN=1
 fi
 if [ "${SE_DEFER_MARKDOWN:-0}" = 1 ]; then
-    assets=$(mktemp -d)
+    assets=$(mktemp -d ./.se-assets-XXXXXXXX)
     trap 'rm -rf -- "$assets"' EXIT
     python3 ../../experimental/xhttp/defer-markdown.py "$assets" "$tags"
     if [ "${SE_DEFER_TEXT:-0}" = 1 ]; then

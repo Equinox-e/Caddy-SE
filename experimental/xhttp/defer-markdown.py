@@ -78,5 +78,14 @@ replace(out, "// funcMarkdown renders", """var loadMarkdownAssetsSE = sync.OnceF
 marker = "func (TemplateContext) funcMarkdown(input any) (string, error) {"
 replace(out,marker,marker+"\n\tloadMarkdownAssetsSE()")
 (work/"overlay.json").write_text(json.dumps({"Replace":{str(src):str(out)}}),encoding="utf8")
-(work/"assets.mod").write_text(Path("go.mod").read_text(encoding="utf8")+f'\nreplace {module} => "{ch.as_posix()}"\n',encoding="utf8")
+# Go records local replacement paths in build info even with -trimpath.
+# Replacement paths are resolved relative to the original module root.
+def module_path(directory):
+    try:
+        return "./" + directory.relative_to(Path.cwd().resolve()).as_posix()
+    except ValueError:
+        return directory.as_posix()
+
+
+(work/"assets.mod").write_text(Path("go.mod").read_text(encoding="utf8")+f'\nreplace {module} => "{module_path(ch)}"\n',encoding="utf8")
 shutil.copyfile("go.sum",work/"assets.sum")
