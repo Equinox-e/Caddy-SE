@@ -1,0 +1,122 @@
+package layer4
+
+import (
+	"context"
+	"errors"
+	"os"
+	"time"
+
+	"github.com/caddyserver/caddy/v2"
+	"go.uber.org/zap"
+)
+
+// This opt-in path only applies to one terminal handler for each SNI matcher.
+// The ordinary compiled route handles all other matcher and middleware chains.
+type seMatcher interface {
+	SEStaticHello() (bool, bool)
+	SEParseHello([]byte, bool) (string, []string, bool)
+	SEMatchesHello(string, []string) bool
+}
+type seRoute struct {
+	match    seMatcher
+	handle   NextHandler
+	wantALPN bool
+}
+
+func (routes RouteList) simpleTable() []seRoute {
+	if !earlyMatchRelease || routes.NeedsUnreadTCP() {
+		return nil
+	}
+	table := make([]seRoute, 0, len(routes))
+	for i, r := range routes {
+		// Leave an unconditional final close on the ordinary path. It must
+		// actually run on a miss, including a non-TLS or fragmented greeting.
+		if i > 0 && i == len(routes)-1 && len(r.matcherSets) == 0 && len(r.handlers) == 1 {
+			if h, ok := r.handlers[0].(caddy.Module); ok && h.CaddyModule().ID == "layer4.handlers.close" {
+				table = append(table, seRoute{handle: r.handlers[0]})
+				break
+			}
+		}
+		if len(r.matcherSets) != 1 || len(r.matcherSets[0]) != 1 || len(r.handlers) != 1 {
+			return nil
+		}
+		m, ok := r.matcherSets[0][0].(seMatcher)
+		if !ok {
+			return nil
+		}
+		eligible, alpn := m.SEStaticHello()
+		if !eligible {
+			return nil
+		}
+		h := r.handlers[0]
+		if opt, ok := h.(interface{ SEStaticTerminal() bool }); !ok || !opt.SEStaticTerminal() {
+			return nil
+		}
+		table = append(table, seRoute{match: m, handle: h})
+		table[0].wantALPN = table[0].wantALPN || alpn
+	}
+
+	// This point is reached before the listener is published, and only
+	// after every route passed the static SNI/terminal eligibility checks.
+	// A worker belongs to this server and this configuration generation.
+	type relay interface {
+		SECanPairRelay() bool
+		SEPairRelayDuringProvision(NextHandler) bool
+	}
+	var candidate relay
+	for _, r := range table {
+		h, ok := r.handle.(relay)
+		if !ok || !h.SECanPairRelay() {
+			continue
+		}
+		if candidate != nil && candidate.SEPairRelayDuringProvision(r.handle) {
+			candidate = nil
+		} else {
+			candidate = h
+		}
+	}
+	return table
+}
+
+// A false return leaves both the buffer and the deadline with the caller.
+// No user-controlled data can trigger a retry after the handler is entered.
+func (s *Server) trySimple(cx *Connection, pooled any, cutoff time.Time) (used bool, err error) {
+	if err := cx.SetReadDeadline(cutoff); err != nil {
+		bufPool.Put(pooled)
+		return true, err
+	}
+	if err := cx.prefetch(); err != nil {
+		bufPool.Put(pooled)
+		log := s.logger.Error
+		if errors.Is(err, os.ErrDeadlineExceeded) {
+			err = ErrMatchingTimeout
+			log = s.logger.Warn
+		}
+		log("matching connection", zap.String("remote", cx.RemoteAddr().String()), zap.Error(err))
+		return true, nil
+	}
+	name, protocols, complete := s.seTable[0].match.SEParseHello(cx.buf, s.seTable[0].wantALPN)
+	if !complete {
+		return false, nil
+	}
+	for _, r := range s.seTable {
+		if r.match == nil {
+			return false, nil
+		}
+		if !r.match.SEMatchesHello(name, protocols) {
+			continue
+		}
+		// Only release the prefix after committing to this route. The
+		// fallback matcher takes full ownership on all earlier exits.
+		cx.loan = &matchBufferLoan{owner: cx, value: pooled}
+		defer cx.returnMatchBuffer()
+		if err := cx.SetReadDeadline(time.Time{}); err != nil {
+			return true, err
+		}
+		cx.Context = context.Background()
+		_, cx.seEligible = r.handle.(interface{ SEStreamTerminal() })
+		return true, r.handle.Handle(cx, nopHandler{})
+	}
+	bufPool.Put(pooled)
+	return true, nil
+}

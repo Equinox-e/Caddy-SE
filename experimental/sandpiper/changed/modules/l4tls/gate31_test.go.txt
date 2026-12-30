@@ -1,0 +1,52 @@
+package l4tls
+
+import (
+	"github.com/caddyserver/caddy/v2/modules/caddytls"
+	"go.uber.org/zap"
+	"slices"
+	"testing"
+)
+
+func TestSEStaticALPN(t *testing.T) {
+	raw := seHello(t)
+	for _, domain := range []string{"stage.example", "*.example", "different.example"} {
+		for _, protos := range []MatchALPN{{"h2"}, {"http/1.1", "acme-tls/1"}, {"acme-tls/1"}} {
+			for _, reverse := range []bool{false, true} {
+				sni := caddytls.MatchServerName{domain}
+				a := []caddytls.ConnectionMatcher{&sni, &protos}
+				if reverse {
+					slices.Reverse(a)
+				}
+				m := &MatchTLS{logger: zap.NewNop(), matchers: a}
+				if ok, want := m.SEStaticHello(); !ok || !want {
+					t.Fatal("not eligible")
+				}
+				ref := parseRawClientHello(raw[5:])
+				name, alpn, ok := m.SEParseHello(raw, true)
+				if !ok || name != ref.ServerName || !slices.Equal(alpn, ref.SupportedProtos) {
+					t.Fatal("missing hello fields")
+				}
+				if got, want := m.SEMatchesHello(name, alpn), sni.Match(&ref.ClientHelloInfo) && protos.Match(&ref.ClientHelloInfo); got != want {
+					t.Fatal("different decision", domain, protos)
+				}
+				for _, part := range [][]byte{raw[:5], raw[:len(raw)-1], seSplit(raw, 3), seSplit(raw, 73)} {
+					if _, _, ok := m.SEParseHello(part, true); ok {
+						t.Fatal("incomplete or fragmented greeting must fall back")
+					}
+				}
+			}
+		}
+	}
+}
+func TestSEStaticALPNReject(t *testing.T) {
+	sni := caddytls.MatchServerName{"stage.example"}
+	dyn := caddytls.MatchServerName{"{name}.example"}
+	alpn := MatchALPN{"h2"}
+	ph := MatchALPN{"{proto}"}
+	for _, a := range [][]caddytls.ConnectionMatcher{{&sni, &ph}, {&dyn, &alpn}, {&alpn}, {&sni, &sni}, {&alpn, &alpn}, {&sni, &alpn, new(seInspectTail)}, {&sni, new(seInspectTail)}} {
+		m := &MatchTLS{logger: zap.NewNop(), matchers: a}
+		if ok, _ := m.SEStaticHello(); ok {
+			t.Fatal("unexpected static matcher")
+		}
+	}
+}

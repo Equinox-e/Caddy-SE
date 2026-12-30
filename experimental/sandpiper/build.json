@@ -1,0 +1,13 @@
+{
+  "prior": "808e673af007a96c3c065f9194a315da7a92136cce7dba66326236a76fa55fdb",
+  "candidate": "fe11d09dab99a97e349124fd7804e988a01dd5d5f274844ee78196557e94d23c",
+  "upstream_source": "b2a82c18a95a446f589ee748543deb1d0b843d08",
+  "number_of_go_overlay_entries": 48,
+  "delta": [
+    "matcher.go",
+    "se_route.go"
+  ],
+  "rust_linux_amd64_v1": "1e011073d926df80d6bbc34ac5422c4de680b3416b7fb6d0995428470fbfb15c",
+  "xray": "64d46afb80adea1bf97a0d467e83f4a9ac1ebd0995891e84bca3f1a1d1affb1d",
+  "lab_reference": "b1f760c0e8aa85ad14206b5ce36df2b1a2f59339debba8d5bf5ca5a2b4456d1d"
+}

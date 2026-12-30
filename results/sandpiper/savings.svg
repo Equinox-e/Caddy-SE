@@ -1,0 +1,226 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1160" height="862" viewBox="0 0 1160 862" role="img" aria-labelledby="title description">
+<title id="title">Caddy SE Sandpiper compared with Caddy and Layer 4</title>
+<desc id="description">Percentage reductions in group CPU time, peak memory and aggregate p99. Rows show both passes for each scenario. See pairs.md for the full data.</desc>
+<rect width="1160" height="862" rx="18" fill="#101d2d"/>
+<g font-family="Inter,DejaVu Sans,sans-serif">
+<text x="34" y="40" text-anchor="start" font-size="15" fill="#68e0cf" font-weight="700">CADDY SE   /   SANDPIPER     •     fe11d09d</text>
+<text x="34" y="82" text-anchor="start" font-size="30" fill="white" font-weight="700">One CPU per server group, two passes per workload</text>
+<text x="34" y="113" text-anchor="start" font-size="18" fill="#dbeaff" font-weight="400">Savings relative to Caddy with L4 and stock Xray. Each bar starts at zero. Larger reductions are better.</text>
+<text x="34" y="158" text-anchor="start" font-size="16" fill="#a8c0d8" font-weight="600">Scenario</text>
+<text x="244" y="158" text-anchor="start" font-size="18" fill="white" font-weight="600">CPU time</text>
+<text x="469" y="158" text-anchor="end" font-size="14" fill="#a8c0d8" font-weight="400">0–50%</text>
+<text x="550" y="158" text-anchor="start" font-size="18" fill="white" font-weight="600">Peak memory</text>
+<text x="775" y="158" text-anchor="end" font-size="14" fill="#a8c0d8" font-weight="400">0–50%</text>
+<text x="856" y="158" text-anchor="start" font-size="18" fill="white" font-weight="600">Overall p99</text>
+<text x="1081" y="158" text-anchor="end" font-size="14" fill="#a8c0d8" font-weight="400">0–80%</text>
+<path d="M34 170H1122" stroke="#283c54"/>
+<text x="34" y="193" text-anchor="start" font-size="16" fill="white" font-weight="600">03-near</text>
+<text x="34" y="211" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → Unix</text>
+<text x="209" y="191" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="180" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="180" width="153.35" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="191" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">36.3%</text>
+<rect x="550" y="180" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="180" width="184.78" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="191" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">43.8%</text>
+<rect x="856" y="180" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="180" width="12.91" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="191" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">4.9%</text>
+<text x="209" y="210" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="199" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="199" width="149.09" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="210" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">35.3%</text>
+<rect x="550" y="199" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="199" width="194.29" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="210" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">46.0%</text>
+<rect x="856" y="199" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="199" width="16.31" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="210" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">6.2%</text>
+<path d="M34 220H1122" stroke="#283c54"/>
+<text x="34" y="243" text-anchor="start" font-size="16" fill="white" font-weight="600">04-packet</text>
+<text x="34" y="261" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → Unix</text>
+<text x="209" y="241" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="230" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="230" width="143.60" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="241" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">34.0%</text>
+<rect x="550" y="230" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="230" width="153.69" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="241" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">36.4%</text>
+<rect x="856" y="230" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="230" width="196.96" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="241" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">74.7%</text>
+<text x="209" y="260" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="249" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="249" width="157.13" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="260" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">37.2%</text>
+<rect x="550" y="249" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="249" width="157.49" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="260" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">37.3%</text>
+<rect x="856" y="249" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="249" width="117.44" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="260" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">44.5%</text>
+<path d="M34 270H1122" stroke="#283c54"/>
+<text x="34" y="293" text-anchor="start" font-size="16" fill="white" font-weight="600">05-stream</text>
+<text x="34" y="311" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → Unix</text>
+<text x="209" y="291" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="280" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="280" width="113.93" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="291" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">27.0%</text>
+<rect x="550" y="280" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="280" width="110.52" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="291" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">26.2%</text>
+<rect x="856" y="280" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="280" width="204.64" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="291" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">77.6%</text>
+<text x="209" y="310" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="299" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="299" width="124.18" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="310" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">29.4%</text>
+<rect x="550" y="299" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="299" width="125.70" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="310" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">29.8%</text>
+<rect x="856" y="299" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="299" width="105.12" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="310" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">39.9%</text>
+<path d="M34 320H1122" stroke="#283c54"/>
+<text x="34" y="343" text-anchor="start" font-size="16" fill="white" font-weight="600">06-tcp-both</text>
+<text x="34" y="361" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → TCP</text>
+<text x="209" y="341" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="330" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="330" width="92.00" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="341" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">21.8%</text>
+<rect x="550" y="330" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="330" width="110.68" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="341" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">26.2%</text>
+<rect x="856" y="330" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="330" width="108.69" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="341" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">41.2%</text>
+<text x="209" y="360" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="349" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="349" width="102.98" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="360" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">24.4%</text>
+<rect x="550" y="349" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="349" width="95.05" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="360" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">22.5%</text>
+<rect x="856" y="349" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="349" width="124.26" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="360" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">47.1%</text>
+<path d="M34 370H1122" stroke="#283c54"/>
+<text x="34" y="393" text-anchor="start" font-size="16" fill="white" font-weight="600">07-unix-both</text>
+<text x="34" y="411" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">Unix → Unix</text>
+<text x="209" y="391" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="380" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="380" width="122.52" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="391" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">29.0%</text>
+<rect x="550" y="380" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="380" width="121.61" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="391" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">28.8%</text>
+<rect x="856" y="380" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="380" width="90.60" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="391" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">34.3%</text>
+<text x="209" y="410" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="399" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="399" width="111.17" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="410" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">26.3%</text>
+<rect x="550" y="399" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="399" width="98.93" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="410" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">23.4%</text>
+<rect x="856" y="399" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="399" width="117.88" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="410" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">44.7%</text>
+<path d="M34 420H1122" stroke="#283c54"/>
+<text x="34" y="443" text-anchor="start" font-size="16" fill="white" font-weight="600">08-recheck</text>
+<text x="34" y="461" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → Unix</text>
+<text x="209" y="441" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="430" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="430" width="120.43" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="441" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">28.5%</text>
+<rect x="550" y="430" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="430" width="109.44" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="441" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">25.9%</text>
+<rect x="856" y="430" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="430" width="142.76" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="441" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">54.1%</text>
+<text x="209" y="460" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="449" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="449" width="122.65" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="460" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">29.1%</text>
+<rect x="550" y="449" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="449" width="123.18" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="460" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">29.2%</text>
+<rect x="856" y="449" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="449" width="155.44" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="460" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">58.9%</text>
+<path d="M34 470H1122" stroke="#283c54"/>
+<text x="34" y="493" text-anchor="start" font-size="16" fill="white" font-weight="600">09-many</text>
+<text x="34" y="511" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → Unix</text>
+<text x="209" y="491" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="480" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="480" width="142.63" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="491" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">33.8%</text>
+<rect x="550" y="480" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="480" width="169.04" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="491" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">40.1%</text>
+<rect x="856" y="480" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="480" width="22.34" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="491" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">8.5%</text>
+<text x="209" y="510" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="499" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="499" width="141.36" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="510" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">33.5%</text>
+<rect x="550" y="499" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="499" width="182.94" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="510" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">43.4%</text>
+<rect x="856" y="499" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="499" width="12.69" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="510" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">4.8%</text>
+<path d="M34 520H1122" stroke="#283c54"/>
+<text x="34" y="543" text-anchor="start" font-size="16" fill="white" font-weight="600">10-node</text>
+<text x="34" y="561" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → Unix</text>
+<text x="209" y="541" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="530" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="530" width="144.60" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="541" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">34.3%</text>
+<rect x="550" y="530" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="530" width="199.17" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="541" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">47.2%</text>
+<rect x="856" y="530" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="530" width="19.79" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="541" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">7.5%</text>
+<text x="209" y="560" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="549" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="549" width="143.03" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="560" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">33.9%</text>
+<rect x="550" y="549" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="549" width="172.49" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="560" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">40.9%</text>
+<rect x="856" y="549" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="549" width="15.76" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="560" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">6.0%</text>
+<path d="M34 570H1122" stroke="#283c54"/>
+<text x="34" y="593" text-anchor="start" font-size="16" fill="white" font-weight="600">11-node-tcp</text>
+<text x="34" y="611" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → TCP</text>
+<text x="209" y="591" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="580" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="580" width="122.78" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="591" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">29.1%</text>
+<rect x="550" y="580" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="580" width="166.59" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="591" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">39.5%</text>
+<rect x="856" y="580" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="580" width="17.60" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="591" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">6.7%</text>
+<text x="209" y="610" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="599" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="599" width="117.04" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="610" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">27.7%</text>
+<rect x="550" y="599" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="599" width="182.85" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="610" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">43.3%</text>
+<rect x="856" y="599" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="599" width="9.72" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="610" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">3.7%</text>
+<path d="M34 620H1122" stroke="#283c54"/>
+<text x="34" y="643" text-anchor="start" font-size="16" fill="white" font-weight="600">12-node</text>
+<text x="34" y="661" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → Unix</text>
+<text x="209" y="641" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="630" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="630" width="143.73" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="641" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">34.1%</text>
+<rect x="550" y="630" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="630" width="200.27" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="641" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">47.5%</text>
+<rect x="856" y="630" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="630" width="14.81" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="641" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">5.6%</text>
+<text x="209" y="660" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="649" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="649" width="141.33" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="660" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">33.5%</text>
+<rect x="550" y="649" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="649" width="186.96" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="660" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">44.3%</text>
+<rect x="856" y="649" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="649" width="28.93" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="660" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">11.0%</text>
+<path d="M34 670H1122" stroke="#283c54"/>
+<text x="34" y="693" text-anchor="start" font-size="16" fill="white" font-weight="600">13-node-tcp</text>
+<text x="34" y="711" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → TCP</text>
+<text x="209" y="691" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="680" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="680" width="136.50" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="691" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">32.3%</text>
+<rect x="550" y="680" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="680" width="182.58" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="691" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">43.3%</text>
+<rect x="856" y="680" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="680" width="19.39" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="691" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">7.4%</text>
+<text x="209" y="710" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="699" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="699" width="119.42" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="710" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">28.3%</text>
+<rect x="550" y="699" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="699" width="174.75" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="710" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">41.4%</text>
+<rect x="856" y="699" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="699" width="11.13" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="710" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">4.2%</text>
+<path d="M34 720H1122" stroke="#283c54"/>
+<text x="34" y="743" text-anchor="start" font-size="16" fill="white" font-weight="600">14-repeat</text>
+<text x="34" y="761" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">TCP → Unix</text>
+<text x="209" y="741" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">1</text>
+<rect x="244" y="730" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="730" width="138.94" height="12" rx="3" fill="#68e0cf"/>
+<text x="512" y="741" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">32.9%</text>
+<rect x="550" y="730" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="730" width="174.75" height="12" rx="3" fill="#68e0cf"/>
+<text x="818" y="741" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">41.4%</text>
+<rect x="856" y="730" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="730" width="12.25" height="12" rx="3" fill="#68e0cf"/>
+<text x="1124" y="741" text-anchor="end" font-size="14" fill="#68e0cf" font-weight="600">4.6%</text>
+<text x="209" y="760" text-anchor="start" font-size="13" fill="#a8c0d8" font-weight="400">2</text>
+<rect x="244" y="749" width="211" height="12" rx="3" fill="#23374d"/><rect x="244" y="749" width="145.82" height="12" rx="3" fill="#89b7ff"/>
+<text x="512" y="760" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">34.6%</text>
+<rect x="550" y="749" width="211" height="12" rx="3" fill="#23374d"/><rect x="550" y="749" width="188.16" height="12" rx="3" fill="#89b7ff"/>
+<text x="818" y="760" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">44.6%</text>
+<rect x="856" y="749" width="211" height="12" rx="3" fill="#23374d"/><rect x="856" y="749" width="106.11" height="12" rx="3" fill="#89b7ff"/>
+<text x="1124" y="760" text-anchor="end" font-size="14" fill="#89b7ff" font-weight="600">40.2%</text>
+<text x="34" y="806" text-anchor="start" font-size="16" fill="#68e0cf" font-weight="600">Pass 1</text>
+<text x="149" y="806" text-anchor="start" font-size="16" fill="#89b7ff" font-weight="600">Pass 2</text>
+<text x="298" y="806" text-anchor="start" font-size="16" fill="#dbeaff" font-weight="400">The dotted lines mark 20% savings in CPU and memory.</text>
+<path d="M328.4 170V774" stroke="#ffffff" stroke-dasharray="3 4" stroke-opacity=".85"/>
+<path d="M634.4 170V774" stroke="#ffffff" stroke-dasharray="3 4" stroke-opacity=".85"/>
+<text x="34" y="837" text-anchor="start" font-size="15" fill="#a8c0d8" font-weight="400">Verified payload spread ≤ 0.22%. Eight of 96 protocol p99 comparisons were slower. See pairs.md for details.</text>
+</g></svg>

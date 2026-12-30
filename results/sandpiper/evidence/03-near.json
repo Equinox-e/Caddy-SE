@@ -1,0 +1,466 @@
+[
+  {
+    "kind": "C",
+    "core": 5,
+    "processes": 1,
+    "xray_gc": "",
+    "slack_ns": [
+      50000
+    ],
+    "steal_pct": 0.18848167539267016,
+    "host_available_min_kib": 6736176,
+    "sample_peak": [
+      413,
+      598,
+      0,
+      2332
+    ],
+    "resources": {
+      "node": {
+        "user_ms": 7413.413,
+        "system_ms": 4713.361,
+        "cpu_ms": 12126.774,
+        "peak_bytes": 119586816,
+        "throttled_us": 0
+      },
+      "proxy": {
+        "user_ms": 3980.861,
+        "system_ms": 2596.613,
+        "cpu_ms": 6577.474,
+        "peak_bytes": 60710912,
+        "throttled_us": 0
+      },
+      "xray": {
+        "user_ms": 3432.062,
+        "system_ms": 2117.237,
+        "cpu_ms": 5549.299,
+        "peak_bytes": 58867712,
+        "throttled_us": 0
+      },
+      "client": {
+        "user_ms": 3136.4,
+        "system_ms": 1879.846,
+        "cpu_ms": 5016.246,
+        "peak_bytes": 54517760,
+        "throttled_us": 0
+      },
+      "echo": {
+        "user_ms": 2112.863,
+        "system_ms": 991.422,
+        "cpu_ms": 3104.286,
+        "peak_bytes": 17317888,
+        "throttled_us": 0
+      }
+    },
+    "queues": {
+      "TcpExtListenOverflows": 0,
+      "TcpExtListenDrops": 0,
+      "TcpExtTCPReqQFullDrop": 0
+    },
+    "start": 6120520377098042,
+    "front_sched": [
+      0,
+      0,
+      100
+    ],
+    "fgc": null,
+    "unix": false,
+    "load": {
+      "requests": 3840,
+      "size_bytes": 2048,
+      "connections": 384,
+      "verified_bytes": 15728640,
+      "elapsed_ns": 47991206750,
+      "actual_mbit_s": 2.6219203166838474,
+      "verified_close_resets": 0,
+      "routes": {
+        "xhttp": {
+          "requests": 960,
+          "p99_us": 46708.118
+        },
+        "grpc": {
+          "requests": 960,
+          "p99_us": 12816.202
+        },
+        "vision": {
+          "requests": 960,
+          "p99_us": 19775.863
+        },
+        "trojan": {
+          "requests": 960,
+          "p99_us": 14818.394
+        }
+      },
+      "latency": {
+        "start_lag": {
+          "p50_us": 961.418,
+          "p99_us": 2422.85
+        },
+        "socks_connect": {
+          "p50_us": 40.861,
+          "p99_us": 1570.91
+        },
+        "request_to_headers": {
+          "p50_us": 3456.617,
+          "p99_us": 37601.382
+        },
+        "response_body": {
+          "p50_us": 32.821,
+          "p99_us": 89.837
+        },
+        "total": {
+          "p50_us": 3540.633,
+          "p99_us": 38726.922
+        }
+      }
+    }
+  },
+  {
+    "kind": "S",
+    "core": 6,
+    "processes": 1,
+    "xray_gc": "",
+    "slack_ns": [
+      50000
+    ],
+    "steal_pct": 0.20968756552736423,
+    "host_available_min_kib": 6736400,
+    "sample_peak": [
+      424,
+      602,
+      0,
+      1952
+    ],
+    "resources": {
+      "node": {
+        "user_ms": 4165.219,
+        "system_ms": 3554.802,
+        "cpu_ms": 7720.022,
+        "peak_bytes": 67223552,
+        "throttled_us": 0
+      },
+      "proxy": {
+        "user_ms": 1285.433,
+        "system_ms": 1470.908,
+        "cpu_ms": 2756.342,
+        "peak_bytes": 10096640,
+        "throttled_us": 0
+      },
+      "xray": {
+        "user_ms": 2876.365,
+        "system_ms": 2087.315,
+        "cpu_ms": 4963.68,
+        "peak_bytes": 57106432,
+        "throttled_us": 0
+      },
+      "client": {
+        "user_ms": 2728.484,
+        "system_ms": 1930.766,
+        "cpu_ms": 4659.25,
+        "peak_bytes": 57704448,
+        "throttled_us": 0
+      },
+      "echo": {
+        "user_ms": 2001.999,
+        "system_ms": 943.229,
+        "cpu_ms": 2945.229,
+        "peak_bytes": 17338368,
+        "throttled_us": 0
+      }
+    },
+    "queues": {
+      "TcpExtListenOverflows": 0,
+      "TcpExtListenDrops": 0,
+      "TcpExtTCPReqQFullDrop": 0
+    },
+    "start": 6120520377775584,
+    "front_sched": [
+      3,
+      0,
+      100
+    ],
+    "fgc": "32",
+    "unix": true,
+    "load": {
+      "requests": 3840,
+      "size_bytes": 2048,
+      "connections": 384,
+      "verified_bytes": 15728640,
+      "elapsed_ns": 47990926404,
+      "actual_mbit_s": 2.6219356330139996,
+      "verified_close_resets": 0,
+      "routes": {
+        "xhttp": {
+          "requests": 960,
+          "p99_us": 39904.169
+        },
+        "grpc": {
+          "requests": 960,
+          "p99_us": 10843.691
+        },
+        "vision": {
+          "requests": 960,
+          "p99_us": 17885.828
+        },
+        "trojan": {
+          "requests": 960,
+          "p99_us": 10809.662
+        }
+      },
+      "latency": {
+        "start_lag": {
+          "p50_us": 995.751,
+          "p99_us": 2297.182
+        },
+        "socks_connect": {
+          "p50_us": 41.269,
+          "p99_us": 1518.079
+        },
+        "request_to_headers": {
+          "p50_us": 2874.697,
+          "p99_us": 35630.119
+        },
+        "response_body": {
+          "p50_us": 31.085,
+          "p99_us": 87.413
+        },
+        "total": {
+          "p50_us": 2951.136,
+          "p99_us": 36830.903
+        }
+      }
+    }
+  },
+  {
+    "kind": "S",
+    "core": 5,
+    "processes": 1,
+    "xray_gc": "",
+    "slack_ns": [
+      50000
+    ],
+    "steal_pct": 0.10466820180029307,
+    "host_available_min_kib": 6719684,
+    "sample_peak": [
+      421,
+      600,
+      0,
+      1948
+    ],
+    "resources": {
+      "node": {
+        "user_ms": 3980.585,
+        "system_ms": 3513.909,
+        "cpu_ms": 7494.493,
+        "peak_bytes": 64286720,
+        "throttled_us": 0
+      },
+      "proxy": {
+        "user_ms": 1215.089,
+        "system_ms": 1457.549,
+        "cpu_ms": 2672.638,
+        "peak_bytes": 9744384,
+        "throttled_us": 0
+      },
+      "xray": {
+        "user_ms": 2768.314,
+        "system_ms": 2053.543,
+        "cpu_ms": 4821.856,
+        "peak_bytes": 54927360,
+        "throttled_us": 0
+      },
+      "client": {
+        "user_ms": 2806.096,
+        "system_ms": 1867.278,
+        "cpu_ms": 4673.373,
+        "peak_bytes": 57823232,
+        "throttled_us": 0
+      },
+      "echo": {
+        "user_ms": 1999.1,
+        "system_ms": 994.803,
+        "cpu_ms": 2993.903,
+        "peak_bytes": 17297408,
+        "throttled_us": 0
+      }
+    },
+    "queues": {
+      "TcpExtListenOverflows": 0,
+      "TcpExtListenDrops": 0,
+      "TcpExtTCPReqQFullDrop": 0
+    },
+    "start": 6120581124677080,
+    "front_sched": [
+      3,
+      0,
+      100
+    ],
+    "fgc": "32",
+    "unix": true,
+    "load": {
+      "requests": 3840,
+      "size_bytes": 2048,
+      "connections": 384,
+      "verified_bytes": 15728640,
+      "elapsed_ns": 47990476986,
+      "actual_mbit_s": 2.621960186740954,
+      "verified_close_resets": 0,
+      "routes": {
+        "xhttp": {
+          "requests": 960,
+          "p99_us": 41165.984
+        },
+        "grpc": {
+          "requests": 960,
+          "p99_us": 9980.534
+        },
+        "vision": {
+          "requests": 960,
+          "p99_us": 14909.537
+        },
+        "trojan": {
+          "requests": 960,
+          "p99_us": 10904.915
+        }
+      },
+      "latency": {
+        "start_lag": {
+          "p50_us": 1001.167,
+          "p99_us": 2319.478
+        },
+        "socks_connect": {
+          "p50_us": 44.034,
+          "p99_us": 1339.338
+        },
+        "request_to_headers": {
+          "p50_us": 2887.218,
+          "p99_us": 35649.921
+        },
+        "response_body": {
+          "p50_us": 30.806,
+          "p99_us": 74.45
+        },
+        "total": {
+          "p50_us": 2962.776,
+          "p99_us": 36225.31
+        }
+      }
+    }
+  },
+  {
+    "kind": "C",
+    "core": 6,
+    "processes": 1,
+    "xray_gc": "",
+    "slack_ns": [
+      50000
+    ],
+    "steal_pct": 0.10475591870940708,
+    "host_available_min_kib": 6719684,
+    "sample_peak": [
+      413,
+      598,
+      0,
+      2338
+    ],
+    "resources": {
+      "node": {
+        "user_ms": 7102.462,
+        "system_ms": 4486.042,
+        "cpu_ms": 11588.504,
+        "peak_bytes": 119140352,
+        "throttled_us": 0
+      },
+      "proxy": {
+        "user_ms": 3900.967,
+        "system_ms": 2485.075,
+        "cpu_ms": 6386.041,
+        "peak_bytes": 60116992,
+        "throttled_us": 0
+      },
+      "xray": {
+        "user_ms": 3201.282,
+        "system_ms": 2001.181,
+        "cpu_ms": 5202.463,
+        "peak_bytes": 58982400,
+        "throttled_us": 0
+      },
+      "client": {
+        "user_ms": 2856.785,
+        "system_ms": 1876.391,
+        "cpu_ms": 4733.177,
+        "peak_bytes": 59482112,
+        "throttled_us": 0
+      },
+      "echo": {
+        "user_ms": 1978.748,
+        "system_ms": 911.57,
+        "cpu_ms": 2890.318,
+        "peak_bytes": 17313792,
+        "throttled_us": 0
+      }
+    },
+    "queues": {
+      "TcpExtListenOverflows": 0,
+      "TcpExtListenDrops": 0,
+      "TcpExtTCPReqQFullDrop": 0
+    },
+    "start": 6120581125024617,
+    "front_sched": [
+      0,
+      0,
+      100
+    ],
+    "fgc": null,
+    "unix": false,
+    "load": {
+      "requests": 3840,
+      "size_bytes": 2048,
+      "connections": 384,
+      "verified_bytes": 15728640,
+      "elapsed_ns": 47990528542,
+      "actual_mbit_s": 2.621957369981408,
+      "verified_close_resets": 0,
+      "routes": {
+        "xhttp": {
+          "requests": 960,
+          "p99_us": 45322.631
+        },
+        "grpc": {
+          "requests": 960,
+          "p99_us": 12261.148
+        },
+        "vision": {
+          "requests": 960,
+          "p99_us": 18987.73
+        },
+        "trojan": {
+          "requests": 960,
+          "p99_us": 12634.125
+        }
+      },
+      "latency": {
+        "start_lag": {
+          "p50_us": 949.432,
+          "p99_us": 2365.338
+        },
+        "socks_connect": {
+          "p50_us": 44.73,
+          "p99_us": 1414.339
+        },
+        "request_to_headers": {
+          "p50_us": 3222.752,
+          "p99_us": 37633.554
+        },
+        "response_body": {
+          "p50_us": 30.702,
+          "p99_us": 74.517
+        },
+        "total": {
+          "p50_us": 3299.504,
+          "p99_us": 38612.623
+        }
+      }
+    }
+  }
+]

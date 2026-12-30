@@ -1,5 +1,21 @@
 # Caddy SE
 
+**Sandpiper · fe11d09d** combines Layer 4 routing, TLS and the HTTP/2 reverse proxy in one Linux amd64-v1 executable. This release adds a static SNI and ALPN routing path, keeps ACME ordering intact and includes a Linux helper for safely recovering stale Unix sockets before Xray starts.
+
+[Download Linux amd64-v1](https://github.com/Equinox-e/Caddy-SE/releases/tag/sandpiper-fe11d09d) · [Source and build](experimental/sandpiper) · [Benchmark](results/sandpiper) · [Every pair](results/sandpiper/pairs.md) · [Test on your server](benchmarks/sandpiper)
+
+![Sandpiper results against Caddy with L4, both with stock Xray](results/sandpiper/savings.svg)
+
+| Single-CPU lab, 24 paired passes | Median savings | Range |
+|---|---:|---:|
+| CPU time, front end + server Xray | 32.64% | 21.80–37.23% |
+| Group peak memory | 40.47% | 22.52–47.46% |
+| Overall p99 latency | 9.72% | 3.69–77.59% |
+
+The reference is Caddy with L4. All pairs used stock Xray, identical verified payloads and a rate difference below 0.22%. Most runs changed the local transport as well as the front end. [Matched TCP and Unix comparisons](results/sandpiper/pairs.md) are included. Eight individual protocol p99 measurements increased. The public data comes from the isolated benchmark. Check module compatibility, socket ownership, restart behavior and memory limits before deployment.
+
+## Previous release with nginx comparisons
+
 **Siskin · ca6ea2af** runs Layer 4 routing, TLS and the HTTP/2 reverse proxy in one Caddy process. The VPN server stays on stock Xray. The benchmark measures the combined CPU time and peak memory of the proxy and its server-side Xray.
 
 [Download Linux amd64 v2](https://github.com/Equinox-e/Caddy-SE/releases/tag/siskin-ca6ea2af) · [Source and build kit](experimental/siskin) · [Compare every pair](results/siskin/pairs.md) · [Run it yourself](results/siskin#repeat-the-benchmark) · [Русская инструкция](benchmarks/siskin)

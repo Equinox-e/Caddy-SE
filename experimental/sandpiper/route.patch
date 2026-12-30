@@ -1,0 +1,190 @@
+--- a/modules/l4tls/matcher.go
++++ b/modules/l4tls/matcher.go
+@@ -346,3 +346,86 @@
+ func (m *MatchTLS) SEMatchesSNI(name string) bool {
+ 	return m.matchers[0].(*caddytls.MatchServerName).Match(&tls.ClientHelloInfo{ServerName: name})
+ }
++
++// SEStaticHello admits only the built-in SNI matcher, optionally combined
++// with literal ALPN values. No templated matching or third-party callbacks.
++func (m *MatchTLS) SEStaticHello() (bool, bool) {
++	if len(m.matchers) == 1 {
++		return m.SEStaticSNI(), false
++	}
++	if len(m.matchers) != 2 || m.logger.Core().Enabled(zap.DebugLevel) {
++		return false, false
++	}
++	foundName, foundALPN := false, false
++	for _, mm := range m.matchers {
++		switch mt := mm.(type) {
++		case *caddytls.MatchServerName:
++			if mt == nil || len(*mt) == 0 {
++				return false, false
++			}
++			for _, v := range *mt {
++				if strings.ContainsAny(v, "{}\\") {
++					return false, false
++				}
++			}
++			foundName = true
++		case *MatchALPN:
++			if mt == nil || len(*mt) == 0 {
++				return false, false
++			}
++			for _, v := range *mt {
++				if v == "" || strings.ContainsAny(v, "{}\\") {
++					return false, false
++				}
++			}
++			foundALPN = true
++		default:
++			return false, false
++		}
++	}
++	return foundName && foundALPN, foundALPN
++}
++
++// Use the same parser as the standard matcher when any rule needs ALPN.
++func (m *MatchTLS) SEParseHello(buf []byte, alpn bool) (string, []string, bool) {
++	if !alpn {
++		name, ok := m.SEParseSNI(buf)
++		return name, nil, ok
++	}
++	raw := singleClientHello(buf)
++	if raw == nil {
++		return "", nil, false
++	}
++	hello := parseRawClientHello(raw)
++	return hello.ServerName, hello.SupportedProtos, true
++}
++
++func (m *MatchTLS) SEMatchesHello(name string, protocols []string) bool {
++	if len(m.matchers) == 1 {
++		return m.SEMatchesSNI(name)
++	}
++	for _, mm := range m.matchers {
++		switch mt := mm.(type) {
++		case *caddytls.MatchServerName:
++			if !mt.Match(&tls.ClientHelloInfo{ServerName: name}) {
++				return false
++			}
++		case *MatchALPN:
++			matched := false
++			for _, v := range *mt {
++				for _, p := range protocols {
++					if p == v {
++						matched = true
++						break
++					}
++				}
++			}
++			if !matched {
++				return false
++			}
++		default:
++			return false
++		}
++	}
++	return true
++}
+--- a/layer4/se_route.go
++++ b/layer4/se_route.go
+@@ -6,19 +6,21 @@
+ 	"os"
+ 	"time"
+ 
++	"github.com/caddyserver/caddy/v2"
+ 	"go.uber.org/zap"
+ )
+ 
+ // This opt-in path only applies to one terminal handler for each SNI matcher.
+ // The ordinary compiled route handles all other matcher and middleware chains.
+ type seMatcher interface {
+-	SEStaticSNI() bool
+-	SEParseSNI([]byte) (string, bool)
+-	SEMatchesSNI(string) bool
++	SEStaticHello() (bool, bool)
++	SEParseHello([]byte, bool) (string, []string, bool)
++	SEMatchesHello(string, []string) bool
+ }
+ type seRoute struct {
+-	match  seMatcher
+-	handle NextHandler
++	match    seMatcher
++	handle   NextHandler
++	wantALPN bool
+ }
+ 
+ func (routes RouteList) simpleTable() []seRoute {
+@@ -26,19 +28,32 @@
+ 		return nil
+ 	}
+ 	table := make([]seRoute, 0, len(routes))
+-	for _, r := range routes {
++	for i, r := range routes {
++		// Leave an unconditional final close on the ordinary path. It must
++		// actually run on a miss, including a non-TLS or fragmented greeting.
++		if i > 0 && i == len(routes)-1 && len(r.matcherSets) == 0 && len(r.handlers) == 1 {
++			if h, ok := r.handlers[0].(caddy.Module); ok && h.CaddyModule().ID == "layer4.handlers.close" {
++				table = append(table, seRoute{handle: r.handlers[0]})
++				break
++			}
++		}
+ 		if len(r.matcherSets) != 1 || len(r.matcherSets[0]) != 1 || len(r.handlers) != 1 {
+ 			return nil
+ 		}
+ 		m, ok := r.matcherSets[0][0].(seMatcher)
+-		if !ok || !m.SEStaticSNI() {
++		if !ok {
++			return nil
++		}
++		eligible, alpn := m.SEStaticHello()
++		if !eligible {
+ 			return nil
+ 		}
+ 		h := r.handlers[0]
+ 		if opt, ok := h.(interface{ SEStaticTerminal() bool }); !ok || !opt.SEStaticTerminal() {
+ 			return nil
+ 		}
+-		table = append(table, seRoute{m, h})
++		table = append(table, seRoute{match: m, handle: h})
++		table[0].wantALPN = table[0].wantALPN || alpn
+ 	}
+ 
+ 	// This point is reached before the listener is published, and only
+@@ -80,22 +95,28 @@
+ 		log("matching connection", zap.String("remote", cx.RemoteAddr().String()), zap.Error(err))
+ 		return true, nil
+ 	}
+-	name, complete := s.seTable[0].match.SEParseSNI(cx.buf)
++	name, protocols, complete := s.seTable[0].match.SEParseHello(cx.buf, s.seTable[0].wantALPN)
+ 	if !complete {
+ 		return false, nil
+ 	}
+-	cx.loan = &matchBufferLoan{owner: cx, value: pooled}
+-	defer cx.returnMatchBuffer()
+-	if err := cx.SetReadDeadline(time.Time{}); err != nil {
+-		return true, err
+-	}
+ 	for _, r := range s.seTable {
+-		if !r.match.SEMatchesSNI(name) {
++		if r.match == nil {
++			return false, nil
++		}
++		if !r.match.SEMatchesHello(name, protocols) {
+ 			continue
++		}
++		// Only release the prefix after committing to this route. The
++		// fallback matcher takes full ownership on all earlier exits.
++		cx.loan = &matchBufferLoan{owner: cx, value: pooled}
++		defer cx.returnMatchBuffer()
++		if err := cx.SetReadDeadline(time.Time{}); err != nil {
++			return true, err
+ 		}
+ 		cx.Context = context.Background()
+ 		_, cx.seEligible = r.handle.(interface{ SEStreamTerminal() })
+ 		return true, r.handle.Handle(cx, nopHandler{})
+ 	}
++	bufPool.Put(pooled)
+ 	return true, nil
+ }
