@@ -1,0 +1,280 @@
+--- a/go/src/runtime/mspanset.go
++++ b/go/src/runtime/mspanset.go
+@@ -52,8 +52,8 @@
+ }
+ 
+ const (
+-	spanSetBlockEntries = 512 // 4KB on 64-bit
+-	spanSetInitSpineCap = 256 // Enough for 1GB heap on 64-bit
++	spanSetBlockEntries = 64 // 512 bytes of pointers on 64-bit
++	spanSetInitSpineCap = 16 // Initially 1024 spans per set, grow on demand
+ )
+ 
+ type spanSetBlockHeader struct {
+--- a/caddy-core/modules/caddytls/connpolicy.go
++++ b/caddy-core/modules/caddytls/connpolicy.go
+@@ -213,6 +213,11 @@
+ 	// Reject TLS connections. EXPERIMENTAL: May change.
+ 	Drop bool `json:"drop,omitempty"`
+ 
++	// Do not issue or accept session tickets on this connection policy.
++	// Useful for dedicated origins whose clients always open a fresh session.
++	// A false value inherits the TLS application policy.
++	DisableSessionTickets bool `json:"disable_session_tickets,omitempty"`
++
+ 	// Enables and configures TLS client authentication.
+ 	ClientAuthentication *ClientAuthentication `json:"client_authentication,omitempty"`
+ 
+@@ -312,8 +317,11 @@
+ 		MaxVersion:     tls.VersionTLS13,
+ 	}
+ 
+-	// session tickets support
+-	if tlsApp.SessionTickets != nil {
++	// Do not register this policy for session key updates if resumption
++	// has been turned off. Application-wide restrictions still apply.
++	if p.DisableSessionTickets {
++		cfg.SessionTicketsDisabled = true
++	} else if tlsApp.SessionTickets != nil {
+ 		cfg.SessionTicketsDisabled = tlsApp.SessionTickets.Disabled
+ 
+ 		// session ticket key rotation
+--- a/caddy-l4/layer4/connection.go
++++ b/caddy-l4/layer4/connection.go
+@@ -97,6 +97,7 @@
+ 	frozenOffset           int
+ 	matching               bool
+ 	seEligible, seDetached bool
++	seCutoff               time.Time
+ 
+ 	bytesRead, bytesWritten uint64
+ 	kernelPeekMode          bool
+--- a/caddy-l4/layer4/routes.go
++++ b/caddy-l4/layer4/routes.go
+@@ -154,6 +154,10 @@
+ 			cx.enableAutomaticKernelPeek()
+ 		}
+ 		deadline := time.Now().Add(matchingTimeout)
++		if !cx.seCutoff.IsZero() {
++			deadline = cx.seCutoff
++			cx.seCutoff = time.Time{}
++		}
+ 
+ 		var (
+ 			lastMatchedRouteIdx = -1
+--- /dev/null
++++ b/caddy-l4/layer4/se_route.go
+@@ -0,0 +1,81 @@
++package layer4
++
++import (
++	"context"
++	"errors"
++	"os"
++	"time"
++
++	"go.uber.org/zap"
++)
++
++// This opt-in path only applies to one terminal handler for each SNI matcher.
++// The ordinary compiled route handles all other matcher and middleware chains.
++type seMatcher interface {
++	SEStaticSNI() bool
++	SEParseSNI([]byte) (string, bool)
++	SEMatchesSNI(string) bool
++}
++type seRoute struct {
++	match  seMatcher
++	handle NextHandler
++}
++
++func (routes RouteList) simpleTable() []seRoute {
++	if !earlyMatchRelease || routes.NeedsUnreadTCP() {
++		return nil
++	}
++	table := make([]seRoute, 0, len(routes))
++	for _, r := range routes {
++		if len(r.matcherSets) != 1 || len(r.matcherSets[0]) != 1 || len(r.handlers) != 1 {
++			return nil
++		}
++		m, ok := r.matcherSets[0][0].(seMatcher)
++		if !ok || !m.SEStaticSNI() {
++			return nil
++		}
++		h := r.handlers[0]
++		if opt, ok := h.(interface{ SEStaticTerminal() bool }); !ok || !opt.SEStaticTerminal() {
++			return nil
++		}
++		table = append(table, seRoute{m, h})
++	}
++	return table
++}
++
++// A false return leaves both the buffer and the deadline with the caller.
++// No user-controlled data can trigger a retry after the handler is entered.
++func (s *Server) trySimple(cx *Connection, pooled any, cutoff time.Time) (used bool, err error) {
++	if err := cx.SetReadDeadline(cutoff); err != nil {
++		bufPool.Put(pooled)
++		return true, err
++	}
++	if err := cx.prefetch(); err != nil {
++		bufPool.Put(pooled)
++		log := s.logger.Error
++		if errors.Is(err, os.ErrDeadlineExceeded) {
++			err = ErrMatchingTimeout
++			log = s.logger.Warn
++		}
++		log("matching connection", zap.String("remote", cx.RemoteAddr().String()), zap.Error(err))
++		return true, nil
++	}
++	name, complete := s.seTable[0].match.SEParseSNI(cx.buf)
++	if !complete {
++		return false, nil
++	}
++	cx.loan = &matchBufferLoan{owner: cx, value: pooled}
++	defer cx.returnMatchBuffer()
++	if err := cx.SetReadDeadline(time.Time{}); err != nil {
++		return true, err
++	}
++	for _, r := range s.seTable {
++		if !r.match.SEMatchesSNI(name) {
++			continue
++		}
++		cx.Context = context.Background()
++		_, cx.seEligible = r.handle.(interface{ SEStreamTerminal() })
++		return true, r.handle.Handle(cx, nopHandler{})
++	}
++	return true, nil
++}
+--- a/caddy-l4/layer4/server.go
++++ b/caddy-l4/layer4/server.go
+@@ -55,6 +55,7 @@
+ 	listenAddrs   []caddy.NetworkAddress
+ 	compiledRoute Handler
+ 	seExclusive   bool
++	seTable       []seRoute
+ }
+ 
+ // Provision sets up the server.
+@@ -84,6 +85,7 @@
+ 		return err
+ 	}
+ 	s.seExclusive = s.Routes.exclusiveMatches()
++	s.seTable = s.Routes.simpleTable()
+ 	s.compiledRoute = s.Routes.Compile(s.logger, time.Duration(s.MatchingTimeout), nopHandler{})
+ 
+ 	return nil
+@@ -191,7 +193,27 @@
+ 	}()
+ 
+ 	pooled := bufPool.Get()
+-	cx = WrapConnection(conn, pooled.([]byte)[:0], s.logger)
++	buf := pooled.([]byte)[:0]
++	var cutoff time.Time
++	if _, tcp := conn.(*net.TCPConn); tcp && len(s.seTable) != 0 && !kernelPeekEnabled(conn) && !s.logger.Core().Enabled(zap.DebugLevel) {
++		cutoff = time.Now().Add(time.Duration(s.MatchingTimeout))
++		first := &Connection{Conn: conn, Logger: s.logger, buf: buf}
++		used, err := s.trySimple(first, pooled, cutoff)
++		if used {
++			cx = first
++			if err != nil {
++				s.logger.Error("handling connection", zap.String("remote", conn.RemoteAddr().String()), zap.Error(err))
++			}
++			return
++		}
++		// The entire first read belongs to the ordinary matcher on fallback.
++		buf = first.buf
++	}
++	cx = WrapConnection(conn, buf, s.logger)
++	if !cutoff.IsZero() {
++		cx.seCutoff = cutoff
++		cx.bytesRead = uint64(len(buf))
++	}
+ 	if _, ok := conn.(*net.TCPConn); earlyMatchRelease && ok {
+ 		cx.seEligible = s.seExclusive && !s.logger.Core().Enabled(zap.DebugLevel)
+ 		cx.loan = &matchBufferLoan{owner: cx, value: pooled}
+--- a/caddy-l4/modules/l4proxy/proxy.go
++++ b/caddy-l4/modules/l4proxy/proxy.go
+@@ -1045,3 +1045,20 @@
+ 	_, ok := conn.(*net.TCPConn)
+ 	return ok
+ }
++
++// Opt in only for a terminal, static plain stream. In particular dialPeers
++// cannot consult a replacer, choose a local address or run a TLS handshaker.
++func (h *Handler) SEStaticTerminal() bool {
++	if h.NeedsUnreadTCP() || len(h.Upstreams) != 1 || h.LoadBalancing == nil || h.logger.Core().Enabled(zap.DebugLevel) {
++		return false
++	}
++	if _, ok := h.LoadBalancing.SelectionPolicy.(*RandomSelection); !ok {
++		return false
++	}
++	u := h.Upstreams[0]
++	if u.TLS != nil || len(u.peers) != 1 || len(u.localAddrs) != 0 || u.ResolverPreference != "" {
++		return false
++	}
++	a := u.peers[0].address
++	return a != nil && (a.Network == "unix" || a.Network == "tcp" || a.Network == "tcp4" || a.Network == "tcp6")
++}
+--- a/caddy-l4/modules/l4tls/matcher.go
++++ b/caddy-l4/modules/l4tls/matcher.go
+@@ -15,9 +15,11 @@
+ package l4tls
+ 
+ import (
++	"crypto/tls"
+ 	"encoding/json"
+ 	"fmt"
+ 	"io"
++	"strings"
+ 
+ 	"github.com/caddyserver/caddy/v2"
+ 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
+@@ -319,3 +321,28 @@
+ 	v, ok := m.matchers[0].(*caddytls.MatchServerName)
+ 	return ok && v != nil
+ }
++
++// The fast-path contract applies only to a literal SNI-only rule.
++// Use the original parser and Caddy's wildcard/IDNA matching semantics.
++func (m *MatchTLS) SEStaticSNI() bool {
++	if !m.SEExclusiveMatch() || m.logger.Core().Enabled(zap.DebugLevel) {
++		return false
++	}
++	for _, name := range *m.matchers[0].(*caddytls.MatchServerName) {
++		if strings.ContainsAny(name, "{}") {
++			return false
++		}
++	}
++	return true
++}
++func (m *MatchTLS) SEParseSNI(buf []byte) (string, bool) {
++	raw := singleClientHello(buf)
++	if raw == nil {
++		return "", false
++	}
++	hello := readClientHello(raw, true)
++	return hello.ServerName, true
++}
++func (m *MatchTLS) SEMatchesSNI(name string) bool {
++	return m.matchers[0].(*caddytls.MatchServerName).Match(&tls.ClientHelloInfo{ServerName: name})
++}
+--- a/cmd/bedolaga-caddy/main.go
++++ b/cmd/bedolaga-caddy/main.go
+@@ -13,6 +13,7 @@
+ 	_ "github.com/caddyserver/caddy/v2/modules/caddyhttp/reverseproxy"
+ 	_ "github.com/caddyserver/caddy/v2/modules/caddyhttp/rewrite"
+ 	_ "github.com/caddyserver/caddy/v2/modules/caddypki"
++	_ "github.com/caddyserver/caddy/v2/modules/caddytls/standardstek"
+ 	_ "github.com/caddyserver/caddy/v2/modules/filestorage"
+ 	_ "github.com/mholt/caddy-l4/layer4"
+ 	_ "github.com/mholt/caddy-l4/modules/l4close"
+--- a/cmd/bedolaga-caddy/se_xhttp.go
++++ b/cmd/bedolaga-caddy/se_xhttp.go
+@@ -319,3 +319,6 @@
+ }
+ 
+ var _ caddyfile.Unmarshaler = (*NativeTLS)(nil)
++
++// NativeTLS uses the kernel peer and the original first read, never placeholders.
++func (h *NativeTLS) SEStaticTerminal() bool { return true }

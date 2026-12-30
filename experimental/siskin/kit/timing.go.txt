@@ -1,0 +1,39 @@
+// Diagnostic binary only. This file is never in the release build.
+// Wall durations and counters only. No addresses, contents or identifiers.
+package net
+import (
+ "os"
+ "syscall"
+ "sync/atomic"
+ "time"
+ "unsafe"
+)
+var seZero=time.Now()
+var seBins=new([32*20]atomic.Uint64)
+func init(){
+ if os.Getenv("SE_RELAY_TOTALS")!="1" {return}
+ f,err:=os.OpenFile("/tmp/se-relay.counts",os.O_CREATE|os.O_EXCL|os.O_RDWR,0600)
+ if err!=nil{panic(err)}
+ defer f.Close()
+ if err=f.Truncate(5120);err!=nil{panic(err)}
+ mem,err:=syscall.Mmap(int(f.Fd()),0,5120,syscall.PROT_WRITE|syscall.PROT_READ,syscall.MAP_SHARED)
+ if err!=nil{panic(err)}
+ seBins=(*[32*20]atomic.Uint64)(unsafe.Pointer(unsafe.SliceData(mem)))
+}
+func SETime() int64 {return time.Since(seZero).Nanoseconds()}
+func SEObservation(key int, since int64){
+ base:=20*key
+ ns:=SETime()-since
+ if since<=0 || ns<0{ns=0}
+ i:=0
+ for i<17 && ns>1000<<i{i++}
+ seBins[base].Add(1)
+ seBins[base+1].Add(uint64(ns))
+ seBins[base+2+i].Add(1)
+}
+func(fd *netFD) seFirstOut() {
+ if fd.family==syscall.AF_UNIX {
+  if t:=atomic.SwapInt64(&fd.seAt,0); t>0{SEObservation(21,t)}
+ }
+}
+

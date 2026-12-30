@@ -1,5 +1,24 @@
 # Caddy SE
 
+**Siskin · ca6ea2af** runs Layer 4 routing, TLS and the HTTP/2 reverse proxy in one Caddy process. The VPN server stays on stock Xray. The benchmark measures the combined CPU time and peak memory of the proxy and its server-side Xray.
+
+[Download Linux amd64 v2](https://github.com/Equinox-e/Caddy-SE/releases/tag/siskin-ca6ea2af) · [Source and build kit](experimental/siskin) · [Compare every pair](results/siskin/pairs.md) · [Run it yourself](results/siskin#repeat-the-benchmark) · [Русская инструкция](benchmarks/siskin)
+
+![CPU, peak memory and overall p99 compared with nginx and the reference Caddy](results/siskin/savings.svg)
+
+| Reference | Pairs meeting all targets | CPU saved | Peak memory saved | Overall p99 reduction |
+|---|---:|---:|---:|---:|
+| nginx | **8 / 8** | 20.94–24.67% | 22.63–27.12% | 2.18–21.67% |
+| Caddy with L4 | **4 / 4** | 33.50–41.99% | 34.01–41.19% | 6.09–51.91% |
+
+The ranges show individual runs with standard gRPC message boundaries. Each server group had one logical CPU. Each pair transferred the same number of verified bytes over 384 long-lived synthetic tunnels. Each protocol had 96 tunnels. The workload covers Vision, Trojan, gRPC and XHTTP at about 21 or 168 Mbit/s of bidirectional payload.
+
+**Scope.** These figures describe the [tested routing layouts and settings](results/siskin), including an extra local TLS hop on the two references. Some individual Trojan and gRPC p99 measurements were higher in the repeat. The memory result uses the cgroup high-water mark. Idle memory was higher than nginx. Check the [per-protocol table](results/siskin/protocols.md) and [limitations](results/siskin#interpretation) before choosing a configuration.
+
+The binary requires Linux **x86-64-v2**. Test module and configuration compatibility before changing a service. The build contains 118 registered modules. The reference Caddy has 173. The historical Dockerfiles and HTTP results below belong to their named builds.
+
+## HTTP/1.1 release R1811
+
 Caddy SE is an experimental Caddy build with a native Linux HTTP/1.1 TLS reverse proxy. R1811 shortens the ordinary HTTP response path and lets a pinned worker use its sibling CPU temporarily when scheduler wait rises. The repository includes the Caddy and Layer 4 sources, the benchmarked native worker source, the TLS patches and the tools used to send and verify the HTTP load.
 
 [Linux release](https://github.com/Equinox-e/Caddy-SE/releases/tag/r1811) · [Run the benchmark](#run-on-your-server) · [HTTP methods and results](docs/HTTP.md) · [VPN comparison](docs/VPN.md) · [Build from source](docs/BUILD.md)

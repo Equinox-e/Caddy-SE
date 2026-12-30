@@ -1,0 +1,170 @@
+--- a/src/direct.rs
++++ b/src/direct.rs
+@@ -385,6 +385,7 @@
+         let (sender, connection) = h2::client::Builder::new()
+             .initial_connection_window_size(CONNECTION_WINDOW)
+             .contiguous_default_data(self.contiguous_origin_data)
++            .pack_ready_origin()
+             .handshake(socket)
+             .await?;
+         let driver = if self.eager_upload {
+--- a/h2/src/codec/framed_write.rs
++++ b/h2/src/codec/framed_write.rs
+@@ -49,6 +49,8 @@
+ 
+     /// Chain payloads bigger than this.
+     chain_threshold: usize,
++    pack_ready_origin: bool,
++    origin_tail: Option<(u32, u16)>,
+     contiguous_default_data: Option<ContiguousData>,
+     queued_after_data: bool,
+ 
+@@ -106,11 +108,17 @@
+                 last_data_frame: None,
+                 max_frame_size: frame::DEFAULT_MAX_FRAME_SIZE,
+                 chain_threshold,
++                pack_ready_origin: false,
++                origin_tail: None,
+                 contiguous_default_data: None,
+                 queued_after_data: false,
+                 min_buffer_capacity: chain_threshold + frame::HEADER_LEN,
+             },
+         }
++    }
++
++    pub(crate) fn enable_ready_origin(&mut self) {
++        self.encoder.pack_ready_origin = true;
+     }
+ 
+     pub(crate) fn set_contiguous_default_data(&mut self, max_prefix: u16) {
+@@ -162,6 +170,9 @@
+ 
+     /// Flush buffered data to the wire
+     pub fn flush(&mut self, cx: &mut Context) -> Poll<io::Result<()>> {
++        // An attempted write invalidates the combination opportunity,
++        // even if the socket returns Pending without advancing the cursor.
++        self.encoder.origin_tail = None;
+         let span = tracing::trace_span!("FramedWrite::flush");
+         let _e = span.enter();
+ 
+@@ -286,6 +297,8 @@
+ 
+         tracing::debug!(frame = ?item, "send");
+ 
++        // Any intervening frame, including a control frame, breaks adjacency.
++        let prior = self.origin_tail.take();
+         match item {
+             Frame::Data(mut v) => {
+                 // Ensure that the payload is not greater than the max frame.
+@@ -327,7 +340,30 @@
+                         eprintln!("buffered one contiguous upstream HTTP/2 DATA frame");
+                     }
+                 }
+-                if len >= self.chain_threshold && !contiguous {
++                // Only an upstream client can opt in. Never wait for another
++                // frame or grow the existing encoder to take this path. Leave
++                // enough room for a following frame header and the usual chain.
++                let pack = self.pack_ready_origin
++                    && self.queued_after_data
++                    && self.buf.position() == 0
++                    && len >= self.chain_threshold
++                    && prefix + frame::HEADER_LEN + len + self.min_buffer_capacity
++                        <= self.buf.get_ref().capacity().min(DEFAULT_BUFFER_CAPACITY);
++                // Both payloads have been granted stream and connection
++                // credit. Only an unflushed, unpadded DATA with no flags
++                // can precede this one. Serialize the second payload via
++                // the standard chain and keep its END_STREAM flag.
++                let join = prior.and_then(|(id, count)| {
++                    let n = usize::from(count);
++                    (self.buf.position() == 0
++                        && prefix >= n + frame::HEADER_LEN
++                        && id == u32::from(v.stream_id())
++                        && v.head().flag() & !1 == 0
++                        && len >= self.chain_threshold
++                        && n + len <= (frame::DEFAULT_MAX_FRAME_SIZE as usize).min(self.max_frame_size()))
++                        .then_some(n)
++                });
++                if join.is_some() || (len >= self.chain_threshold && !contiguous && !pack) {
+                     if prefix == frame::DEFAULT_MAX_FRAME_SIZE as usize + frame::HEADER_LEN
+                         && self.buf.position() == 0
+                         && matches!(self.contiguous_default_data, Some(ContiguousData::Front(_)))
+@@ -338,7 +374,13 @@
+                     let head = v.head();
+ 
+                     // Encode the frame head to the buffer
+-                    head.encode(len, self.buf.get_mut());
++                    if let Some(first) = join {
++                        let end = prefix - first;
++                        let mut saved = &mut self.buf.get_mut()[end-frame::HEADER_LEN..end];
++                        head.encode(first + len, &mut saved);
++                    } else {
++                        head.encode(len, self.buf.get_mut());
++                    }
+ 
+                     if self.chain_threshold != CHAIN_THRESHOLD
+                         && self.buf.get_ref().remaining() < self.chain_threshold
+@@ -350,6 +392,9 @@
+                     // Save the data frame
+                     self.next = Some(Next::Data(v));
+                 } else {
++                    if pack && v.head().flag() == 0 {
++                        self.origin_tail = Some((u32::from(v.stream_id()), len as u16));
++                    }
+                     v.encode_chunk(self.buf.get_mut());
+ 
+                     // The chunk has been fully encoded, so there is no need to
+--- a/h2/src/codec/mod.rs
++++ b/h2/src/codec/mod.rs
+@@ -134,6 +134,10 @@
+     T: AsyncWrite + Unpin,
+     B: Buf,
+ {
++    pub(crate) fn enable_ready_origin(&mut self) {
++        self.framed_write().enable_ready_origin();
++    }
++
+     pub(crate) fn set_contiguous_default_data(&mut self, max_prefix: u16) {
+         self.framed_write().set_contiguous_default_data(max_prefix);
+     }
+--- a/h2/src/client.rs
++++ b/h2/src/client.rs
+@@ -307,6 +307,7 @@
+ /// ```
+ #[derive(Clone, Debug)]
+ pub struct Builder {
++    pack_ready_origin: bool,
+     contiguous_default_data: Option<u16>,
+     /// Time to keep locally reset streams around before reaping.
+     reset_stream_duration: Duration,
+@@ -671,6 +672,13 @@
+ // ===== impl Builder =====
+ 
+ impl Builder {
++    /// Combine queued origin DATA when the existing buffer has room.
++    #[doc(hidden)]
++    pub fn pack_ready_origin(&mut self) -> &mut Self {
++        self.pack_ready_origin = true;
++        self
++    }
++
+     /// Coalesce one full DATA frame after at most max_prefix serialized bytes.
+     #[doc(hidden)]
+     pub fn contiguous_default_data(&mut self, max_prefix: Option<u16>) -> &mut Self {
+@@ -706,6 +714,7 @@
+     /// ```
+     pub fn new() -> Builder {
+         Builder {
++            pack_ready_origin: false,
+             contiguous_default_data: None,
+             max_send_buffer_size: proto::DEFAULT_MAX_SEND_BUFFER_SIZE,
+             reset_stream_duration: Duration::from_secs(proto::DEFAULT_RESET_STREAM_SECS),
+@@ -1394,6 +1403,9 @@
+ 
+         // Create the codec
+         let mut codec = Codec::new(io);
++        if builder.pack_ready_origin {
++            codec.enable_ready_origin();
++        }
+         if let Some(max_prefix) = builder.contiguous_default_data {
+             codec.set_contiguous_default_data(max_prefix);
+         }

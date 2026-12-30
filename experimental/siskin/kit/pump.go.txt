@@ -1,0 +1,63 @@
+	var cells [512]C.se_cell
+	var block *relayBlock
+	ep:=b.ep
+	for {
+	 b.mu.Lock()
+	 idle:=len(b.conns)==0
+	 stop:=b.closed && idle
+	 if idle{ b.releaseSlot() }
+	 b.mu.Unlock()
+	 if stop{return}
+	 if idle{
+	  <-b.signal
+	  continue
+	 }
+	 if block==nil{block=new(relayBlock)}
+	 r:=C.se_pump(C.int(ep),&cells[0],C.size_t(len(cells)),(*C.uchar)(unsafe.Pointer(&block[0])),C.size_t(len(block)))
+	 if r.code==C.SE_WAIT {
+	  b.log.Error("Unix relay poll",zap.Error(syscall.Errno(r.failure)))
+	  return
+	 }
+	 id,i:=uint64(r.key)>>1,int(r.key&1)
+	 slot:=&cells[id%uint64(len(cells))]
+	 b.mu.Lock()
+	 f:=b.conns[id]
+	 b.mu.Unlock()
+	 if f==nil{continue}
+	 // Invalidate before any call which may change the descriptor state.
+	 // Even an index collision must never identify a different stream.
+	 slot.id=0
+	 more:=true
+	 var problem error
+	 if r.code==C.SE_SLOW {
+	  more,problem=f.step(ep,f.down,i,uint32(r.events),block[:],b.log)
+	 }else{
+	  var fail error
+	  if r.failure!=0{fail=syscall.Errno(r.failure)}
+	  switch r.code {
+	  case C.SE_INPUT,C.SE_OUTPUT:
+	   f.stop(i,[2]int{f.up,f.down}[i],fail,b.log)
+	  case C.SE_SHORT:
+	   if r.sent<0 || r.count<=r.sent || int(r.count)>len(block){problem=io.ErrShortWrite;break}
+	   f.pending[i]=append([]byte(nil),block[int(r.sent):int(r.count)]...)
+	  default:
+	   problem=io.ErrUnexpectedEOF
+	  }
+	  more=!(f.eof[0]&&f.eof[1])
+	  if more&&problem==nil{problem=f.sync(ep,f.down)}
+	 }
+	 if !more||problem!=nil{
+	  b.mu.Lock()
+	  delete(b.conns,id)
+	  b.mu.Unlock()
+	  f.finish()
+	  if problem!=nil{b.log.Error("Unix relay",zap.Error(problem))}
+	  continue
+	 }
+	 if !f.eof[0]&&!f.eof[1]&&f.pending[0]==nil&&f.pending[1]==nil&&
+	    f.interests==[2]uint32{unix.EPOLLIN,unix.EPOLLIN} {
+	  *slot=C.se_cell{id:C.uint64_t(id),downstream:C.int(f.down),upstream:C.int(f.up)}
+	 }
+	}
+}
+

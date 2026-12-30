@@ -1,0 +1,68 @@
+/*
+#cgo CFLAGS: -O2
+#include <errno.h>
+#include <stdint.h>
+#include <sys/epoll.h>
+#include <sys/socket.h>
+
+// Only the owning Go loop writes this array, and only between pump
+// invocations. Each slot contains an integer flow token and two fds.
+// No Go pointer is stored here or kept across a return.
+typedef struct {
+    uint64_t id;
+    int downstream;
+    int upstream;
+} se_cell;
+
+typedef struct {
+    uint64_t key;
+    uint32_t events;
+    int code;
+    int failure;
+    int count;
+    int sent;
+} se_result;
+
+enum { SE_SLOW=0, SE_INPUT=1, SE_OUTPUT=2, SE_SHORT=3, SE_WAIT=4 };
+
+// Synchronous call from the sole owner of the flow table. New fds can be
+// registered concurrently but are never used until publication by Go.
+// The socket pair cannot be closed from any other thread. A cache miss,
+// close, short write or error goes back to the owner, with exact progress.
+static se_result se_pump(int ep, const se_cell *cells, size_t nslots,
+                         unsigned char *buf, size_t length) {
+    struct epoll_event events[64];
+    for (;;) {
+        int n = epoll_wait(ep, events, 64, -1);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return (se_result){.code=SE_WAIT, .failure=errno};
+        }
+        for (int j=0; j<n; ++j) {
+            uint64_t key=events[j].data.u64;
+            uint64_t id=key>>1;
+            const se_cell *cell=&cells[id % nslots];
+            // Descriptors use level-triggered polling. Any subsequent
+            // untouched events remain ready on the next epoll_wait.
+            if (id==0 || cell->id!=id || events[j].events!=EPOLLIN)
+                return (se_result){.code=SE_SLOW,.key=key,.events=events[j].events};
+            int src=key&1 ? cell->upstream : cell->downstream;
+            int dst=key&1 ? cell->downstream : cell->upstream;
+            ssize_t k;
+            do { k=recv(src,buf,length,MSG_DONTWAIT); } while (k<0 && errno==EINTR);
+            if (k<0 && errno==EAGAIN) continue;
+            if (k<=0)
+                return (se_result){.code=SE_INPUT,.key=key,.failure=k==0 ? 0 : errno};
+            ssize_t sent;
+            do { sent=send(dst,buf,(size_t)k,MSG_DONTWAIT|MSG_NOSIGNAL); } while (sent<0 && errno==EINTR);
+            if (sent==k) continue;
+            if (sent<0 && errno==EAGAIN) sent=0;
+            else if (sent<=0)
+                return (se_result){.code=SE_OUTPUT,.key=key,.failure=sent==0 ? EIO : errno};
+            return (se_result){.code=SE_SHORT,.key=key,.count=(int)k,.sent=(int)sent};
+        }
+    }
+}
+*/
+import "C"
+

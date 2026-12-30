@@ -7,3 +7,5 @@ The native Linux release links AWS-LC v5.15.0, llhttp v9.4.3 and zlib 1.4. The w
 The benchmark obtains nginx from the official Docker image. The separate VPN fixture uses an official stock Xray executable supplied by the operator. nginx and Xray retain their own upstream terms. The published benchmark container derives from the official Python image, which retains base OS packaging notices.
 
 The XHTTP router modifies h2 and Tokio at build time. See [locked versions](experimental/xhttp/Cargo.lock) and [dependency licenses](experimental/xhttp/licenses).
+
+The Siskin engine uses Rustls 0.23.49 with aws-lc-rs 1.20.0 and aws-lc-sys 0.48.0. See the [Siskin Cargo.lock](experimental/siskin/snapshot/rust/Cargo.lock) and [additional notices](experimental/siskin/licenses). The source transformations for Rustls, Tokio and h2 are in the [build kit](experimental/siskin/kit).

@@ -1,0 +1,1004 @@
+//go:build linux && amd64 && se_ready && se_nonblocking && cgo
+
+package l4proxy
+
+/*
+#cgo CFLAGS: -O2
+#include <errno.h>
+#include <stdint.h>
+#include <stddef.h>
+#include <sys/epoll.h>
+#include <sys/socket.h>
+#include <sys/syscall.h>
+#include <time.h>
+#include <unistd.h>
+
+// Writers hold b.mu. A producer may fill a vacant entry while the
+// consumer is in se_pump. Publish the entire pair with a release store.
+// Only the consumer can invalidate or replace a live slot, and only
+// after returning from se_pump. No Go pointer is retained by C.
+typedef struct {
+    uint64_t id;
+    int downstream;
+    int upstream;
+    // 0=both readable, 1=downstream at EOF, 2=upstream at EOF.
+    // The consumer alone can modify this until the slot is cleared.
+    uint32_t half;
+    uint32_t history;
+} se_cell;
+
+_Static_assert(__atomic_always_lock_free(sizeof(uint64_t),0),"need atomic tags");
+static int se_publish(se_cell *slot, uint64_t id, int down, int up) {
+    if (!id || __atomic_load_n(&slot->id,__ATOMIC_ACQUIRE)) return 0;
+    slot->downstream=down;
+    slot->upstream=up;
+    slot->half=0;
+    slot->history=UINT32_C(0x40000000);
+    __atomic_store_n(&slot->id,id,__ATOMIC_RELEASE);
+    return 1;
+}
+
+typedef struct {
+    uint64_t key;
+    uint32_t events;
+    int code;
+    int failure;
+    int count;
+    int sent;
+} se_result;
+
+enum { SE_SLOW=0, SE_INPUT=1, SE_OUTPUT=2, SE_SHORT=3, SE_WAIT=4 };
+
+// Synchronous call from the sole owner of the flow table. New fds can be
+// registered concurrently but are never used until publication by Go.
+// The socket pair cannot be closed from any other thread. A cache miss,
+// close, short write or error goes back to the owner, with exact progress.
+_Static_assert(sizeof(se_cell)==24,"cache size must stay fixed");
+// Forwarding depends only on readiness, counts and per-connection history.
+// The first two bits store hints. The others measure elapsed microseconds
+// modulo 2^30. A wrap only changes whether we perform one readiness check.
+#define SE_ARMED UINT32_C(0x80000000)
+#define SE_START UINT32_C(0x40000000)
+#define SE_TIME  UINT32_C(0x3fffffff)
+static int se_classify(se_cell *s, size_t count, int quiet, uint32_t now, int policy) {
+    uint32_t prev=s->history, stamp=prev & SE_TIME;
+    uint32_t t=now & SE_TIME;
+    if (t==0) t=1;
+    if (count < 4096) {
+        s->history=prev & (SE_ARMED|SE_START);
+        return 0;
+    }
+    int near=stamp && ((t-stamp) & SE_TIME) <= 1000;
+    // A continuation probe is restricted to a previously classified
+    // input in this same burst. A larger read cannot start a burst.
+    // After a miss the existing probe path disarms this branch.
+    if ((policy & 4) && near) {
+        int trained=(prev & SE_ARMED)!=0;
+        if (count>=12288) {
+            s->history=(trained || (policy & 2)) ? SE_ARMED|t : 0;
+            return quiet && trained && (policy & 8) && count<20480;
+        }
+        s->history=SE_ARMED|t;
+        return quiet && trained;
+    }
+    if (count >= 12288) {
+        // A larger read can also be the continuation of an earlier
+        // medium read. Never wait on this larger read itself.
+        s->history=near && (policy&2) ? SE_ARMED : 0;
+        return 0;
+    }
+    if (near) {
+        s->history=SE_ARMED | t;
+        return 0;
+    }
+    int trained=(prev&SE_ARMED)!=0;
+    int first=(prev&SE_START) && (policy&1);
+    // The optional first hint expires even if the worker has other work.
+    s->history=t | (trained ? SE_ARMED : 0);
+    return quiet && (trained||first);
+}
+static int se_candidate(se_cell *s, size_t count, int quiet, uint32_t now) {
+    return se_classify(s,count,quiet,now,0);
+}
+
+static int se_adjacent(int ep, se_cell *cell, uint64_t key, int src, int quiet,
+                       unsigned char *buf, size_t limit, ssize_t *count, int budget, int policy) {
+#if defined(SYS_epoll_pwait2)
+    // All registrations here are level triggered. Any other ready event
+    // cancels the lookahead and stays ready for the outer loop. A zero
+    // timeout (mode 1) only inspects the current ready list. No spinning.
+    struct timespec ts;
+    if (clock_gettime(CLOCK_MONOTONIC,&ts)) return 0;
+    uint32_t now=(uint32_t)ts.tv_sec*UINT32_C(1000000)+(uint32_t)(ts.tv_nsec/1000);
+    size_t k=(size_t)*count;
+    if (!se_classify(cell,k,quiet,now,policy) || limit-k < 12288) return 0;
+    struct timespec delay={.tv_sec=0,.tv_nsec=budget==1 ? 0 : budget*1000};
+    struct epoll_event extra[2];
+    long r=syscall(SYS_epoll_pwait2,ep,extra,2,&delay,NULL,8);
+    if (r!=1 || extra[0].data.u64!=key || extra[0].events!=EPOLLIN) {
+        cell->history &= ~SE_ARMED; // require new evidence after a miss
+        return 0;
+    }
+    ssize_t m=recv(src,buf+k,limit-k,MSG_DONTWAIT);
+    if (m>0) {
+        *count+=m;
+        cell->history |= SE_ARMED;
+        return 0;
+    }
+    // The prefix still belongs to this flow. Report a consumed terminal
+    // condition only after the prefix and any pending tail have drained.
+    if (m==0) return -1;
+    return errno==EAGAIN || errno==EINTR ? 0 : errno;
+#else
+    return 0;
+#endif
+}
+
+static se_result se_pump(int ep, se_cell *cells, size_t nslots,
+                         unsigned char *buf, size_t length, size_t reply, int budget, int policy) {
+    struct epoll_event events[64];
+    for (;;) {
+        int n = epoll_wait(ep, events, 64, -1);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return (se_result){.code=SE_WAIT, .failure=errno};
+        }
+        for (int j=0; j<n; ++j) {
+            uint64_t key=events[j].data.u64;
+            uint64_t id=key>>1;
+            se_cell *cell=&cells[id % nslots];
+            // Descriptors use level-triggered polling. Any subsequent
+            // untouched events remain ready on the next epoll_wait.
+            if (id==0 || __atomic_load_n(&cell->id,__ATOMIC_ACQUIRE)!=id || (events[j].events!=EPOLLIN &&
+                    events[j].events!=(EPOLLIN|EPOLLHUP)))
+                return (se_result){.code=SE_SLOW,.key=key,.events=events[j].events};
+            uint32_t side=1+(uint32_t)(key&1);
+            if (cell->half==side)
+                return (se_result){.code=SE_SLOW,.key=key,.events=events[j].events};
+            int src=key&1 ? cell->upstream : cell->downstream;
+            int dst=key&1 ? cell->downstream : cell->upstream;
+            ssize_t k;
+            // The caller supplies independent ceilings for each direction.
+            // No extra reads unless the optional client probe is armed.
+            size_t limit = key&1 ? reply : length;
+            do { k=recv(src,buf,limit,MSG_DONTWAIT); } while (k<0 && errno==EINTR);
+            if (k<0 && errno==EAGAIN) {
+                if (events[j].events==EPOLLIN) continue;
+                return (se_result){.code=SE_SLOW,.key=key,.events=events[j].events};
+            }
+            // Only pure read pairs may be cached, so at first EOF there is
+            // no queued reverse write on src. Stop polling that descriptor
+            // until the reverse flow blocks. Do not close either endpoint.
+            if (k==0 && !cell->half &&
+                 epoll_ctl(ep,EPOLL_CTL_DEL,src,NULL)==0) {
+                (void)shutdown(dst,SHUT_WR);
+                cell->half=side;
+                continue;
+            }
+            if (k<=0)
+                return (se_result){.code=SE_INPUT,.key=key,.failure=k==0 ? 0 : errno};
+            int last=0;
+            if (budget && side==1 && !cell->half && events[j].events==EPOLLIN)
+                last=se_adjacent(ep,cell,key,src,n==1,buf,limit,&k,budget,policy);
+            ssize_t sent;
+            do { sent=send(dst,buf,(size_t)k,MSG_DONTWAIT|MSG_NOSIGNAL); } while (sent<0 && errno==EINTR);
+            if (sent==k) {
+                if (last)
+                    return (se_result){.code=SE_INPUT,.key=key,.failure=last>0 ? last : 0};
+                continue;
+            }
+            if (sent<0 && errno==EAGAIN) sent=0;
+            else if (sent<=0)
+                return (se_result){.code=SE_OUTPUT,.key=key,.failure=sent==0 ? EIO : errno};
+            return (se_result){.code=SE_SHORT,.key=key,.failure=last,.count=(int)k,.sent=(int)sent};
+        }
+    }
+}
+*/
+import "C"
+
+import (
+	"encoding/binary"
+	"io"
+	"net"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"unsafe"
+
+	"github.com/mholt/caddy-l4/layer4"
+	"github.com/mholt/caddy-l4/modules/l4proxyprotocol"
+	"github.com/pires/go-proxyproto"
+	"go.uber.org/zap"
+	"golang.org/x/sys/unix"
+)
+
+// seBatch is restricted to a single static Unix stream behind an exclusive
+// TCP route. Keep the existing selector and the same PROXY address semantics.
+// defers and match-buffer recycling remain owned by the L4 server.
+type seBatch struct {
+	compactHeader bool
+	path          string
+	log           *zap.Logger
+	retired       bool // protected by the shared worker's mu
+	*seRelayCore
+}
+
+// Event tokens and cell ownership are global to this one worker, never
+// generated independently by the two producers. The original TCP endpoint,
+// Unix path, logging context and peer accounting stay with each flow.
+type seRelayCore struct {
+	owners    int
+	ep        int
+	signal    chan struct{}
+	dedicated bool // holds one sePollSlots entry, protected by mu
+	done      chan struct{}
+	mu        sync.Mutex
+	closed    bool
+	serial    uint64
+	conns     map[uint64]*seFlow
+	cells     *[512]C.se_cell // lazily allocated, no pointers in this table
+}
+
+type seFlow struct {
+	id         uint64
+	target     *peer
+	log        *zap.Logger
+	down       int // owns a CLOEXEC duplicate on successful admission
+	up         int // sole owner of this nonblocking fd, no net.Conn wraps it
+	interests  [2]uint32
+	eof        [2]bool
+	afterInput int32     // -1 for EOF, positive for errno after a queued upload
+	pending    [2][]byte // indexed by source, not destination
+}
+
+func (h *Handler) prepareBatch() {
+	if h.streams == nil || h.proxyProtocolVersion != 2 || h.HealthChecks != nil || !h.SEStaticTerminal() || h.LoadBalancing.TryDuration != 0 {
+		return
+	}
+	u := h.Upstreams[0]
+	if u.MaxConnections != 0 || len(u.LocalAddrs) != 0 || len(u.Dial) != 1 || strings.ContainsAny(u.Dial[0], "{}\x00") {
+		return
+	}
+	a := u.peers[0].address
+	if a.Network != "unix" || !strings.HasPrefix(a.Host, "/") || len(a.Host) >= 108 {
+		return
+	}
+	b, e := newSEBatch(a.Host, h.logger)
+	if e == nil {
+		h.batch = b
+	} else {
+		h.logger.Warn("using the ordinary Unix relay", zap.Error(e))
+	}
+}
+
+func newSEBatch(path string, log *zap.Logger) (*seBatch, error) {
+	ep, e := unix.EpollCreate1(unix.EPOLL_CLOEXEC)
+	if e != nil {
+		return nil, e
+	}
+	b := &seBatch{compactHeader: os.Getenv("CADDY_SE_EXPERIMENT_COMPACT_PP2") == "1", log: log, path: path,
+		seRelayCore: &seRelayCore{owners: 1, ep: ep, signal: make(chan struct{}, 1), conns: make(map[uint64]*seFlow), done: make(chan struct{})}}
+	go b.run()
+	return b, nil
+}
+
+// Only for static Unix stream terminals on a single Go P. A configured
+// per-thread policy must retain its own worker, even for an unknown mode.
+func (h *Handler) SECanPairRelay() bool {
+	if h == nil || h.batch == nil || runtime.GOMAXPROCS(0) != 1 ||
+		os.Getenv("CADDY_SE_EXPERIMENT_SEPARATE_RELAYS") != "" ||
+		os.Getenv("CADDY_SE_EXPERIMENT_EVENT_BATCH") != "" ||
+		os.Getenv("CADDY_SE_EXPERIMENT_BATCH_PATH") != "" {
+		return false
+	}
+	b := h.batch
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.canPairLocked()
+}
+
+func (b *seBatch) canPairLocked() bool {
+	return !b.closed && !b.retired && b.owners == 1 && !b.dedicated && b.serial == 0 && len(b.conns) == 0 && b.cells == nil
+}
+
+// Called serially by layer4.Provision, never by Handle or Cleanup. In the
+// absence of a match, every handler keeps its ordinary isolated worker.
+func (h *Handler) SEPairRelayDuringProvision(v layer4.NextHandler) bool {
+	next, ok := v.(*Handler)
+	if !ok || h == next || !h.SECanPairRelay() || !next.SECanPairRelay() {
+		return false
+	}
+	a, old := h.batch, next.batch
+	if a.seRelayCore == old.seRelayCore || a.path == old.path ||
+		a.compactHeader != old.compactHeader {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	old.mu.Lock()
+	defer old.mu.Unlock()
+	if !a.canPairLocked() || !old.canPairLocked() {
+		return false
+	}
+	// Drop the second empty worker before any admissions. The replacement
+	// keeps its own destination. Only the epoll state and scratch are shared.
+	old.retired = true
+	old.owners = 0
+	old.closed = true
+	old.notify()
+	a.owners++
+	next.batch = &seBatch{compactHeader: old.compactHeader, path: old.path, log: old.log, seRelayCore: a.seRelayCore}
+	return true
+}
+
+// Bound the number of threads that may block in an active relay. A
+// cold listener owns no thread. A saturated budget falls back to the
+// existing handler before an upstream socket or a duplicate is created.
+var sePollSlots = make(chan struct{}, min(16, 2*runtime.GOMAXPROCS(0)))
+
+func (b *seBatch) releaseSlot() {
+	if b.dedicated {
+		b.dedicated = false
+		<-sePollSlots
+	}
+}
+func (b *seBatch) notify() {
+	select {
+	case b.signal <- struct{}{}:
+	default:
+	}
+}
+
+// When this returns false there is no connection to the upstream and no
+// byte has been consumed or sent. Once connected, ownership is irrevocable.
+// Make only a fresh TCP PROXY v2 header with no TLVs. Return nil for any
+// other address combination so the original encoder handles it unchanged.
+// Both addresses come from the same existing l4proxyprotocol.GetConn call.
+func seTCPHeader(v *[52]byte, src, dst net.Addr) []byte {
+	a, ok := src.(*net.TCPAddr)
+	if !ok || a == nil || a.Port < 0 || a.Port > 65535 {
+		return nil
+	}
+	b, ok := dst.(*net.TCPAddr)
+	if !ok || b == nil || b.Port < 0 || b.Port > 65535 {
+		return nil
+	}
+	if len(proxyproto.SIGV2) != 12 {
+		return nil
+	}
+	first, second, tag := a.IP.To4(), b.IP.To4(), byte(proxyproto.TCPv4)
+	if first == nil && second == nil {
+		first, second, tag = a.IP.To16(), b.IP.To16(), byte(proxyproto.TCPv6)
+	}
+	if first == nil || second == nil {
+		return nil
+	}
+	pos := 16
+	copy(v[:12], proxyproto.SIGV2)
+	v[12], v[13] = byte(proxyproto.PROXY), tag
+	pos += copy(v[pos:], first)
+	pos += copy(v[pos:], second)
+	binary.BigEndian.PutUint16(v[pos:pos+2], uint16(a.Port))
+	binary.BigEndian.PutUint16(v[pos+2:pos+4], uint16(b.Port))
+	pos += 4
+	binary.BigEndian.PutUint16(v[14:16], uint16(pos-16))
+	return v[:pos:pos]
+}
+
+func (b *seBatch) try(cx *layer4.Connection, u *Upstream) (bool, error) {
+	if !cx.SECanDelegate() {
+		return false, nil
+	}
+	down, ok := cx.Conn.(*net.TCPConn)
+	if !ok {
+		return false, nil
+	}
+	c := l4proxyprotocol.GetConn(cx)
+	var header [52]byte
+	src, dst := c.RemoteAddr(), c.LocalAddr()
+	var hdr []byte
+	if b.compactHeader {
+		hdr = seTCPHeader(&header, src, dst)
+	}
+	if hdr == nil {
+		h := proxyproto.HeaderProxyFromAddrs(2, src, dst)
+		if h == nil {
+			return false, nil
+		}
+		h.Command = proxyproto.PROXY
+		encoded, err := h.Format()
+		if err != nil {
+			return false, nil
+		}
+		hdr = encoded
+	}
+	used, e := b.open(down, u.peers[0], hdr, cx.SEUnixPrefix())
+	if used && e == nil {
+		cx.SEDelegated()
+	}
+	return used, e
+}
+
+// Header plus prefix are written from their existing storage. The sender
+// owns only a copy of the unsent tail when backpressure interrupts admission.
+func seFirst(fd int, h, p []byte) ([]byte, error) {
+	if len(h) == 0 || len(h)+len(p) > len(relayBlock{}) {
+		return nil, io.ErrShortBuffer
+	}
+	n, e := unix.SendmsgBuffers(fd, [][]byte{h, p}, nil, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
+	for e == unix.EINTR {
+		n, e = unix.SendmsgBuffers(fd, [][]byte{h, p}, nil, nil, unix.MSG_NOSIGNAL|unix.MSG_DONTWAIT)
+	}
+	if e == unix.EAGAIN {
+		n = 0
+	} else if e != nil {
+		return nil, e
+	} else if n <= 0 || n > len(h)+len(p) {
+		return nil, io.ErrShortWrite
+	}
+	if n == len(h)+len(p) {
+		return nil, nil
+	}
+	return seTail(h, p, n), nil
+}
+
+func seTail(h, p []byte, n int) []byte {
+	q := make([]byte, 0, len(h)+len(p)-n)
+	if n < len(h) {
+		q = append(q, h[n:]...)
+		n = 0
+	} else {
+		n -= len(h)
+	}
+	return append(q, p[n:]...)
+}
+
+func (b *seBatch) open(down *net.TCPConn, target *peer, h, p []byte) (bool, error) {
+	r, e := down.SyscallConn()
+	if e != nil {
+		return false, nil
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.retired || b.closed || b.serial == ^uint64(0)>>1 {
+		return false, nil
+	}
+	first := !b.dedicated
+	if first {
+		select {
+		case sePollSlots <- struct{}{}:
+			b.dedicated = true
+		default:
+			return false, nil
+		}
+		defer func() {
+			if len(b.conns) == 0 {
+				b.releaseSlot()
+			}
+		}()
+	}
+	// Duplicate before dialing. The Go socket stays valid on every early
+	// return. Closing the original after admission removes the redundant
+	// runtime netpoll registration for this long-lived TCP stream.
+	var dupErr error
+	fd := -1
+	if e = r.Control(func(x uintptr) {
+		fd, dupErr = unix.FcntlInt(x, unix.F_DUPFD_CLOEXEC, 0)
+	}); e != nil || dupErr != nil {
+		return false, nil
+	}
+	committed := false
+	defer func() {
+		if !committed {
+			_ = unix.Close(fd)
+		}
+	}()
+	up, e := unix.Socket(unix.AF_UNIX, unix.SOCK_STREAM|unix.SOCK_CLOEXEC|unix.SOCK_NONBLOCK, 0)
+	if e != nil {
+		return false, nil
+	}
+	if e = unix.Connect(up, &unix.SockaddrUnix{Name: b.path}); e != nil {
+		unix.Close(up)
+		return false, nil
+	}
+	f := &seFlow{target: target, down: fd, up: up, log: b.log}
+	if e = target.countConn(1); e != nil {
+		unix.Close(up)
+		return true, e
+	}
+	b.serial++
+	f.id = b.serial
+	f.pending[0], e = seFirst(up, h, p)
+	if e == nil {
+		e = f.sync(b.ep, fd)
+	}
+	if e != nil {
+		unix.Close(up)
+		_ = target.countConn(-1)
+		return true, e
+	}
+	committed = true
+	_ = down.Close()
+	b.conns[f.id] = f
+	if b.cells == nil {
+		b.cells = new([512]C.se_cell)
+	}
+	// Both interests are installed and ownership is now irrevocable.
+	// Backpressure on the prefix must be resolved by Go first.
+	if f.pending[0] == nil && f.interests == [2]uint32{unix.EPOLLIN, unix.EPOLLIN} {
+		slot := &b.cells[f.id%uint64(len(b.cells))]
+		C.se_publish(slot, C.uint64_t(f.id), C.int(f.down), C.int(f.up))
+	}
+	if first {
+		b.notify()
+	}
+	return true, nil
+}
+
+func (f *seFlow) sync(ep, down int) error {
+	for i, fd := range [2]int{down, f.up} {
+		var mask uint32
+		if !f.eof[i] && f.pending[i] == nil {
+			mask |= unix.EPOLLIN
+		}
+		if f.pending[1-i] != nil {
+			mask |= unix.EPOLLOUT
+		}
+		if mask == f.interests[i] {
+			continue
+		}
+		op := unix.EPOLL_CTL_MOD
+		if mask == 0 {
+			op = unix.EPOLL_CTL_DEL
+		} else if f.interests[i] == 0 {
+			op = unix.EPOLL_CTL_ADD
+		}
+		// Never identify a flow by an fd. Events can outlive close and fd reuse.
+		v := f.id<<1 | uint64(i)
+		ev := unix.EpollEvent{Fd: int32(v), Pad: int32(v >> 32), Events: mask}
+		if e := unix.EpollCtl(ep, op, fd, &ev); e != nil {
+			return e
+		}
+		f.interests[i] = mask
+	}
+	return nil
+}
+
+func (f *seFlow) stop(i, fd int, e error, l *zap.Logger) {
+	if f.eof[i] {
+		return
+	}
+	if i == 1 && !f.eof[0] && e != nil {
+		l.Error("upstream connection", zap.Error(e))
+	}
+	f.eof[i] = true
+	f.pending[i] = nil
+	_ = unix.Shutdown(fd, unix.SHUT_WR)
+}
+
+func seSend(fd int, p []byte) (int, error) {
+	for {
+		n, _, e := syscall.RawSyscall6(unix.SYS_SENDTO, uintptr(fd), uintptr(unsafe.Pointer(unsafe.SliceData(p))), uintptr(len(p)), unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL, 0, 0)
+		switch e {
+		case unix.EINTR:
+			continue
+		case unix.EAGAIN:
+			return 0, nil
+		case 0:
+			if n == 0 {
+				return 0, io.ErrShortWrite
+			}
+			return int(n), nil
+		default:
+			return 0, e
+		}
+	}
+}
+
+// One bounded receive per ready socket. Level triggering makes short reads
+// sufficient without an extra speculative recv on every idle connection.
+// Only eligible shared, one-core Unix relays use a readiness check.
+// 0 (and all unrecognized values) explicitly opt out.
+func seAdjacentBudget(value string, paired bool) int {
+	if !paired {
+		return 0
+	}
+	switch value {
+	case "1":
+		return 1 // a ready-list probe, no timer
+	case "", "35":
+		return 35
+	case "60":
+		return 60
+	}
+	return 0
+}
+
+// The state helper is intentionally free of clocks and syscalls for tests.
+func seAdjacentStep(prev uint32, count int, quiet bool, now uint32) (uint32, bool) {
+	var c C.se_cell
+	c.history = C.uint32_t(prev)
+	q := C.int(0)
+	if quiet {
+		q = 1
+	}
+	yes := C.se_candidate(&c, C.size_t(count), q, C.uint32_t(now))
+	return uint32(c.history), yes != 0
+}
+
+func (f *seFlow) afterUpload(fd int, log *zap.Logger) {
+	if f.afterInput == 0 {
+		return
+	}
+	code := f.afterInput
+	f.afterInput = 0
+	var e error
+	if code > 0 {
+		e = syscall.Errno(code)
+	}
+	f.stop(0, fd, e, log)
+}
+
+func seAdjacentPolicy(v string, paired bool) int {
+	if !paired {
+		return 0
+	}
+	switch v {
+	case "1":
+		return 1
+	case "2":
+		return 2
+	case "3":
+		return 3
+	case "4":
+		return 4
+	case "6":
+		return 6
+	case "14":
+		return 14
+	}
+	return 0
+}
+
+func sePolicyStep(prev uint32, count int, quiet bool, now uint32, policy int) (uint32, bool) {
+	var c C.se_cell
+	c.history = C.uint32_t(prev)
+	q := C.int(0)
+	if quiet {
+		q = 1
+	}
+	yes := C.se_classify(&c, C.size_t(count), q, C.uint32_t(now), C.int(policy))
+	return uint32(c.history), yes != 0
+}
+
+func (f *seFlow) step(ep, down, i int, events uint32, buf []byte, log *zap.Logger) (bool, error) {
+	const issue = unix.EPOLLHUP | unix.EPOLLERR
+	fd := [2]int{down, f.up}
+	j := 1 - i
+	if q := f.pending[j]; q != nil && events&(unix.EPOLLOUT|issue) != 0 {
+		n, e := seSend(fd[i], q)
+		switch {
+		case e != nil:
+			f.stop(j, fd[i], e, log)
+		case n == len(q):
+			f.pending[j] = nil
+			if j == 0 {
+				f.afterUpload(fd[i], log)
+			}
+		default:
+			f.pending[j] = q[n:]
+		}
+	}
+	if events&(unix.EPOLLIN|issue) != 0 && !f.eof[i] && f.pending[i] == nil {
+		n, e := readyRead(uintptr(fd[i]), buf)
+		for e == unix.EINTR {
+			n, e = readyRead(uintptr(fd[i]), buf)
+		}
+		switch {
+		case e == unix.EAGAIN:
+		case e != nil || n == 0:
+			f.stop(i, fd[j], e, log)
+		default:
+			m, e := seSend(fd[j], buf[:n])
+			if e != nil {
+				f.stop(i, fd[j], e, log)
+			} else if m < n {
+				f.pending[i] = append([]byte(nil), buf[m:n]...)
+			}
+		}
+	}
+	if f.eof[0] && f.eof[1] {
+		return false, nil
+	}
+	return true, f.sync(ep, down)
+}
+
+func (b *seBatch) drain() {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if b.retired || b.closed {
+		return
+	}
+	b.retired = true
+	b.owners--
+	if b.owners != 0 {
+		return
+	}
+	b.closed = true
+	// An active worker must keep draining until both halves close.
+	// An idle one only needs a Go wake-up to notice the drain.
+	b.notify()
+}
+func (f *seFlow) finish() {
+	_ = unix.Close(f.down)
+	_ = unix.Close(f.up)
+	_ = f.target.countConn(-1)
+}
+
+// One scratch buffer belongs to this loop. No per-connection allocation
+// on successful full sends. A blocked flow may own one extra tail, at
+// which point all other sockets return to the original bound.
+const seRelayNormal = len(relayBlock{})
+
+func seBurstLimit(setting string) int {
+	if setting == "" {
+		setting = "32"
+	}
+	switch setting {
+	case "64":
+		return max(seRelayNormal, 64<<10)
+	case "144":
+		return max(seRelayNormal, 144<<10)
+	default:
+		return seRelayNormal
+	}
+}
+
+// Only a combined single-core worker defaults to the larger reply
+// block. The ordinary per-route worker keeps its original footprint.
+func seReplyLimit(setting string, shared bool) int {
+	if setting == "" && shared {
+		return max(seRelayNormal, 64<<10)
+	}
+	return seBurstLimit(setting)
+}
+
+type seBurstBudget struct {
+	reply    int
+	heldSide int
+	limit    int
+	owner    *seFlow
+}
+
+func (g *seBurstBudget) readSize() int {
+	if g.owner != nil {
+		return seRelayNormal
+	}
+	return g.limit
+}
+func (g *seBurstBudget) readSide(side int) int {
+	if side == 0 {
+		return g.readSize()
+	}
+	if g.owner != nil {
+		return seRelayNormal
+	}
+	return max(seRelayNormal, g.reply)
+}
+
+func (g *seBurstBudget) release(f *seFlow, remove bool) {
+	if g.owner == f && (remove || f.pending[g.heldSide] == nil) {
+		g.heldSide = 0
+		g.owner = nil
+	}
+}
+func (g *seBurstBudget) keep(f *seFlow, side int, rest []byte) error {
+	if side < 0 || side > 1 || f.pending[side] != nil || len(rest) > g.readSide(side) {
+		return io.ErrShortWrite
+	}
+	if len(rest) > seRelayNormal {
+		g.heldSide = side
+		g.owner = f
+	}
+	f.pending[side] = append([]byte(nil), rest...)
+	return nil
+}
+
+// An opt-in change for the thread that owns a busy Unix relay. Modes 9 and
+// 13 opt out of an inherited batch policy only for this relay. No other
+// goroutine may run on this OS thread while its policy is changed. The
+// scheduler, nice value, affinity and CPU weight of Xray are untouched.
+// Path selection is exact. Do not select all relays on an absent,
+// relative, invalid, aliased or partially matching name.
+func seRelayTune(mode string, path string, match string) bool {
+	switch mode {
+	case "1", "3", "9":
+		return true
+	case "5", "7", "13":
+		return path == match && strings.HasPrefix(match, "/") && len(match) > 1 && len(match) < 108 && !strings.ContainsRune(match, 0)
+	}
+	return false
+}
+
+type seRelayScheduling struct {
+	want     bool
+	held     bool
+	failed   bool
+	ordinary bool
+	original uintptr
+}
+
+func seSetRelayPolicy(policy uintptr) error {
+	var param struct{ prio int32 }
+	_, _, code := syscall.RawSyscall(unix.SYS_SCHED_SETSCHEDULER, 0, policy, uintptr(unsafe.Pointer(&param)))
+	if code != 0 {
+		return code
+	}
+	return nil
+}
+
+func (s *seRelayScheduling) enter() {
+	if !s.want || s.held || s.failed {
+		return
+	}
+	runtime.LockOSThread()
+	old, _, e := syscall.RawSyscall(unix.SYS_SCHED_GETSCHEDULER, 0, 0, 0)
+	from, to := uintptr(0) /* SCHED_OTHER */, uintptr(unix.SCHED_BATCH)
+	if s.ordinary {
+		from, to = to, from
+	}
+	if e != 0 || old != from || seSetRelayPolicy(to) != nil {
+		runtime.UnlockOSThread()
+		s.failed = true
+		return
+	}
+	s.original = old
+	s.held = true
+}
+
+func (s *seRelayScheduling) leave(l *zap.Logger) {
+	if !s.held {
+		return
+	}
+	if e := seSetRelayPolicy(s.original); e != nil {
+		// Do not return a thread with an altered policy to the Go scheduler.
+		// Leave it locked until the next attempt or goroutine exit.
+		if !s.failed {
+			l.Error("cannot restore Unix relay scheduler", zap.Error(e))
+		}
+		s.failed = true
+		return
+	}
+	s.held = false
+	runtime.UnlockOSThread()
+}
+func (b *seBatch) run() {
+	defer close(b.done)
+	mode := os.Getenv("CADDY_SE_EXPERIMENT_EVENT_BATCH")
+	scheduling := seRelayScheduling{want: seRelayTune(mode, b.path, os.Getenv("CADDY_SE_EXPERIMENT_BATCH_PATH")), ordinary: mode == "9" || mode == "13"}
+	defer scheduling.leave(b.log)
+	defer func() {
+		b.mu.Lock()
+		b.closed = true
+		left := b.conns
+		b.conns = nil
+		b.releaseSlot()
+		_ = unix.Close(b.ep)
+		b.mu.Unlock()
+		for _, f := range left {
+			f.finish()
+		}
+	}()
+	var block []byte
+	var probe, policy C.int
+	guard := seBurstBudget{limit: seBurstLimit(os.Getenv("CADDY_SE_EXPERIMENT_RELAY_KIB"))}
+	ep := b.ep
+	for {
+		b.mu.Lock()
+		cells := b.cells
+		shared := b.owners == 2
+		idle := len(b.conns) == 0
+		stop := b.closed && idle
+		if idle {
+			b.releaseSlot()
+		}
+		b.mu.Unlock()
+		if stop {
+			return
+		}
+		if idle {
+			scheduling.leave(b.log)
+			<-b.signal
+			continue
+		}
+		if block == nil {
+			probe = C.int(seAdjacentBudget(os.Getenv("CADDY_SE_EXPERIMENT_ADJACENT_US"), shared))
+			policy = C.int(seAdjacentPolicy(os.Getenv("CADDY_SE_EXPERIMENT_UPLOAD_HINT"), shared))
+			guard.reply = seReplyLimit(os.Getenv("CADDY_SE_EXPERIMENT_RETURN_KIB"), shared)
+			block = make([]byte, max(guard.limit, guard.reply))
+		}
+		scheduling.enter()
+		r := C.se_pump(C.int(ep), &cells[0], C.size_t(len(cells)), (*C.uchar)(unsafe.Pointer(&block[0])), C.size_t(guard.readSize()), C.size_t(guard.readSide(1)), probe, policy)
+		if r.code == C.SE_WAIT {
+			b.log.Error("Unix relay poll", zap.Error(syscall.Errno(r.failure)))
+			return
+		}
+		id, i := uint64(r.key)>>1, int(r.key&1)
+		slot := &cells[id%uint64(len(cells))]
+		b.mu.Lock()
+		f := b.conns[id]
+		// A missing event can race publication. Invalidate under the
+		// admission lock before stepping or closing this specific pair.
+		// Never clear a newer or unrelated flow on a cache collision.
+		if f != nil && uint64(slot.id) == id {
+			// Import the consumer's event mask before handling even a
+			// short reverse write. sync must ADD, not MOD, this fd when
+			// reactivating it for EPOLLOUT. A stale key cannot clear it.
+			if slot.half != 0 {
+				side := int(slot.half) - 1
+				f.eof[side] = true
+				f.interests[side] = 0
+			}
+			slot.id = 0
+		}
+		b.mu.Unlock()
+		if f == nil {
+			continue
+		}
+		more := true
+		var problem error
+		if r.code == C.SE_SLOW {
+			more, problem = f.step(ep, f.down, i, uint32(r.events), block[:seRelayNormal], f.log)
+		} else {
+			var fail error
+			if r.failure > 0 {
+				fail = syscall.Errno(r.failure)
+			}
+			switch r.code {
+			case C.SE_INPUT, C.SE_OUTPUT:
+				f.stop(i, [2]int{f.up, f.down}[i], fail, f.log)
+			case C.SE_SHORT:
+				if r.sent < 0 || r.count <= r.sent || int(r.count) > guard.readSide(i) {
+					problem = io.ErrShortWrite
+					break
+				}
+				if r.failure != 0 {
+					if i != 0 || f.afterInput != 0 || r.failure < -1 {
+						problem = io.ErrUnexpectedEOF
+						break
+					}
+					f.afterInput = int32(r.failure)
+				}
+				problem = guard.keep(f, i, block[int(r.sent):int(r.count)])
+			default:
+				problem = io.ErrUnexpectedEOF
+			}
+			more = !(f.eof[0] && f.eof[1])
+			if more && problem == nil {
+				problem = f.sync(ep, f.down)
+			}
+		}
+		guard.release(f, !more || problem != nil)
+		if !more || problem != nil {
+			b.mu.Lock()
+			delete(b.conns, id)
+			b.mu.Unlock()
+			f.finish()
+			if problem != nil {
+				f.log.Error("Unix relay", zap.Error(problem))
+			}
+			continue
+		}
+		if !f.eof[0] && !f.eof[1] && f.pending[0] == nil && f.pending[1] == nil &&
+			f.interests == [2]uint32{unix.EPOLLIN, unix.EPOLLIN} {
+			b.mu.Lock()
+			if slot.id == 0 {
+				*slot = C.se_cell{id: C.uint64_t(id), downstream: C.int(f.down), upstream: C.int(f.up)}
+			}
+			b.mu.Unlock()
+		}
+	}
+}

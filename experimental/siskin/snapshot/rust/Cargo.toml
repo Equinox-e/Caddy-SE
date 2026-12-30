@@ -1,0 +1,47 @@
+[package]
+name = "caddy-se-h2c-stream-router"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+
+[features]
+profile-run = []
+se-tls = ["dep:tokio-rustls"]
+
+[dependencies]
+rustls = { version = "=0.23.49", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+tokio-rustls = { version = "0.26.4", default-features = false, features = ["aws_lc_rs", "tls12"], optional = true }
+bytes = "1"
+h2 = { version = "0.4", features = ["unstable"] }
+http = "1"
+http-body = "1"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "server", "http1", "http2"] }
+hyper-util = { version = "0.1.21", features = ["client-legacy", "server-auto", "tokio"] }
+percent-encoding = "2"
+tokio = { version = "1.54.1", features = ["macros", "net", "rt", "sync", "time"] }
+tower-service = "0.3"
+tracing = { version = "0.1", default-features = false, features = ["release_max_level_warn"] }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = "0.2"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+[patch.crates-io]
+rustls = { path = "../vendor/rustls-0.23.49" }
+aws-lc-rs = { path = "../vendor/aws-lc-rs-1.20.0" }
+aws-lc-sys = { path = "../vendor/aws-lc-sys-0.48.0" }
+cmake = { path = "../vendor/cmake-0.1.58" }
+dunce = { path = "../vendor/dunce-1.0.5" }
+pkg-config = { path = "../vendor/pkg-config-0.3.34" }
+jobserver = { path = "../vendor/jobserver-0.1.32" }
+h2 = { path = "h2" }
+tokio = { path = "tokio" }
+
+[lib]
+name = "se_xhttp"
+crate-type = ["staticlib"]

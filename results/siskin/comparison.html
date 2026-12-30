@@ -1,0 +1,280 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline'">
+<title>Caddy SE · Сравнение на одном ядре</title>
+<style>
+*{box-sizing:border-box}body{margin:0 auto;padding:32px 5%;max-width:1320px;font:16px/1.5 system-ui,sans-serif;color:#142a35;background:#f7f8f6;font-variant-numeric:tabular-nums}a{color:#006753;text-underline-offset:3px}h1{font-size:clamp(28px,4.7vw,61px);letter-spacing:-.043em;font-weight:650;line-height:1.04;margin:20px 0}p{max-width:860px}h2{font-size:24px;letter-spacing:-.02em;line-height:1.2;margin:32px 0 14px}small,.hint{color:#475c63;font-size:14px}.top{border-top:5px solid #16373a;padding-top:12px;display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}strong{font-weight:650}.ok{color:#04644f}.warn{color:#9e3b18}.ok,.warn{font-weight:700}
+input{position:absolute;opacity:0}label{cursor:pointer;display:inline-block;padding:8px 13px;border:1px solid #acb9b9;border-radius:4px;margin:6px 6px 4px 0;font-weight:600}input:checked+label{background:#17373d;color:white;border-color:#17373d}input:focus-visible+label,summary:focus-visible{outline:3px solid #1686de;outline-offset:3px}
+section{display:none}#t0:checked~.tab0,#t1:checked~.tab1,#t2:checked~.tab2,#t3:checked~.tab3{display:block}.meters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:22px;padding:13px 0 24px}figure{padding:10px 0;margin:0;border-top:2px solid #16373a}h3{font-size:17px;margin:0 0 12px}.lead{font-size:clamp(22px,2.1vw,30px);letter-spacing:-.04em}.meter{display:grid;grid-template-columns:62px minmax(50px,1fr) 76px;align-items:center;gap:8px;margin:6px 0;font-size:13px}.rail{background:#e2e8e7;position:relative;height:10px}i{position:absolute;left:0;top:0;height:100%;background:#08745e}.bad{background:#ba5426}.rule{position:absolute;top:-3px;height:16px;width:2px;background:#172a2c;z-index:2}.meter>span:last-child{text-align:right}
+.scroll{overflow:auto}table{border-collapse:collapse;min-width:860px;width:100%;font-size:14px}th,td{text-align:right;padding:10px 8px;white-space:nowrap;border-bottom:1px solid #d6dfdd}th{background:#e6eeeb;text-align:right;font-size:13px}th:first-child,td:first-child{text-align:left}tbody tr:hover{background:#e6f4f0}tbody tr:nth-child(4n) td{border-bottom-color:#526c73}summary{cursor:pointer;margin:15px 0 8px;font-weight:650}footer{margin-top:42px;border-top:1px solid #9faeae;padding:12px 0}code{overflow-wrap:anywhere}
+@media(max-width:850px){.meters{grid-template-columns:1fr;gap:10px}label{font-size:14px}body{padding:16px}}@media print{body{padding:0}label,input{display:none}section{display:block;break-before:page}.meters{grid-template-columns:repeat(3,1fr)}table{min-width:0;font-size:10px}th{font-size:9px}td,th{padding:4px}.meter{font-size:11px}}
+</style><main><div class="top"><strong>Caddy SE &nbsp; / &nbsp; Изолированный стенд</strong>
+<code>siskin · ca6ea2afde1c</code></div>
+<h1>TLS и L4 в одном процессе</h1>
+<p>По 96 туннелей Vision, Trojan, gRPC и XHTTP. За 48 секунд каждая сторона выполняет 3 840 обменов. На прокси и штатный Xray 26.7.28 вместе выделен один vCPU. Сравнение повторяется со сменой ядер.</p>
+<p class="hint">Цель при одинаковом трафике — снизить CPU и пиковое ОЗУ минимум на 20% и сохранить или уменьшить общую p99. Условия проверены по каждой строке до округления.</p>
+<input type="radio" name="tab" id="t0" checked ><label for="t0">nginx</label>
+<input type="radio" name="tab" id="t1" ><label for="t1">Штатный Caddy</label>
+<input type="radio" name="tab" id="t2" ><label for="t2">nginx · Tun</label>
+<input type="radio" name="tab" id="t3" ><label for="t3">Штатный Caddy · Tun</label>
+<section class="tab0"><h2>nginx &nbsp;·&nbsp; <span class="ok">8 из 8</span> пар прошли все условия</h2>
+<p>Использованы стандартные границы сообщений gRPC.</p>
+<p class="hint">Вверху каждого графика показан результат с наименьшим выигрышем. Длина полосы показывает расход или время относительно эталона. Вертикальная черта отмечает порог. Чем короче полоса, тем лучше. Порядок строк совпадает с таблицей.</p><div class="meters">
+<figure><h3>Время CPU</h3><span class="lead"><span class="ok">−20,94%</span></span>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:68.717%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−24,41%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:69.266%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−23,81%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:68.548%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−24,60%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:71.275%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−21,60%</span></div>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:68.482%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−24,67%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:71.489%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−21,36%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:70.936%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−21,97%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:71.873%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−20,94%</span></div>
+</figure>
+<figure><h3>Пиковое ОЗУ</h3><span class="lead"><span class="ok">−22,63%</span></span>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:67.407%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−25,85%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:66.675%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−26,66%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:70.193%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−22,79%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:68.598%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−24,54%</span></div>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:66.436%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−26,92%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:66.254%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−27,12%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:70.332%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−22,63%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:69.931%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−23,08%</span></div>
+</figure>
+<figure><h3>Общая p99</h3><span class="lead"><span class="ok">−2,18%</span></span>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:81.098%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−10,79%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:81.011%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−10,89%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:87.799%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−3,42%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:87.730%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−3,50%</span></div>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:71.206%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−21,67%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:77.239%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−15,04%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:88.276%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−2,90%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:88.924%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−2,18%</span></div>
+</figure>
+</div><p>Слева в каждой паре Caddy SE, справа nginx. В столбце порядка первая буква обозначает участника на CPU 5, вторая на CPU 6. S — Caddy SE, N — nginx.</p>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Мбит/с</th><th>CPU, с</th><th>Пик, МиБ</th><th>p99, мс</th><th>Цель</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>NS</td><td>167,795 / 167,797</td><td>13,648 / 18,055</td><td>102,941 / 138,832</td><td>15,570 / 17,454</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>128</td><td>SN</td><td>167,798 / 167,794</td><td>13,633 / 17,893</td><td>103,699 / 141,391</td><td>15,587 / 17,491</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>16</td><td>NS</td><td>20,976 / 20,975</td><td>6,882 / 9,127</td><td>83,809 / 108,543</td><td>35,585 / 36,846</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>16</td><td>SN</td><td>20,976 / 20,976</td><td>6,960 / 8,877</td><td>82,246 / 108,996</td><td>36,049 / 37,355</td><td><span class="ok">да</span></td></tr>
+<tr><td>переносимый</td><td>128</td><td>NS</td><td>167,798 / 167,795</td><td>13,131 / 17,431</td><td>103,516 / 141,648</td><td>14,505 / 18,518</td><td><span class="ok">да</span></td></tr>
+<tr><td>переносимый</td><td>128</td><td>SN</td><td>167,798 / 167,798</td><td>13,448 / 17,101</td><td>103,898 / 142,562</td><td>15,312 / 18,022</td><td><span class="ok">да</span></td></tr>
+<tr><td>переносимый</td><td>16</td><td>NS</td><td>20,976 / 20,976</td><td>6,325 / 8,106</td><td>83,059 / 107,359</td><td>35,027 / 36,072</td><td><span class="ok">да</span></td></tr>
+<tr><td>переносимый</td><td>16</td><td>SN</td><td>20,975 / 20,976</td><td>6,262 / 7,920</td><td>82,805 / 107,645</td><td>35,287 / 36,075</td><td><span class="ok">да</span></td></tr>
+</tbody></table></div>
+<details open><summary>Чтения, переключения и затраты Xray</summary>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Чтения Xray</th><th>Δ</th><th>Переключения</th><th>Δ</th><th>CPU Xray, с</th><th>CPU прокси, с</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>NS</td><td>103 243 / 101 841</td><td>+1,38%</td><td>77 701 / 125 355</td><td>−38,02%</td><td>8,400 / 8,706</td><td>5,247 / 9,349</td></tr>
+<tr><td>основной</td><td>128</td><td>SN</td><td>102 769 / 101 930</td><td>+0,82%</td><td>77 989 / 124 149</td><td>−37,18%</td><td>8,418 / 8,557</td><td>5,215 / 9,336</td></tr>
+<tr><td>основной</td><td>16</td><td>NS</td><td>43 095 / 49 983</td><td>−13,78%</td><td>48 536 / 66 751</td><td>−27,29%</td><td>4,083 / 4,750</td><td>2,799 / 4,377</td></tr>
+<tr><td>основной</td><td>16</td><td>SN</td><td>43 099 / 50 058</td><td>−13,90%</td><td>48 267 / 66 073</td><td>−26,95%</td><td>4,142 / 4,711</td><td>2,818 / 4,167</td></tr>
+<tr><td>переносимый</td><td>128</td><td>NS</td><td>103 494 / 101 415</td><td>+2,05%</td><td>76 940 / 122 486</td><td>−37,18%</td><td>8,032 / 8,387</td><td>5,099 / 9,044</td></tr>
+<tr><td>переносимый</td><td>128</td><td>SN</td><td>102 952 / 101 288</td><td>+1,64%</td><td>76 883 / 121 812</td><td>−36,88%</td><td>8,246 / 8,198</td><td>5,202 / 8,903</td></tr>
+<tr><td>переносимый</td><td>16</td><td>NS</td><td>43 055 / 50 168</td><td>−14,18%</td><td>47 375 / 65 045</td><td>−27,17%</td><td>3,729 / 4,264</td><td>2,596 / 3,842</td></tr>
+<tr><td>переносимый</td><td>16</td><td>SN</td><td>43 048 / 50 200</td><td>−14,25%</td><td>46 979 / 65 062</td><td>−27,79%</td><td>3,666 / 4,158</td><td>2,595 / 3,762</td></tr>
+</tbody></table></div>
+<p class="hint">Чтения и переключения получены по доступным снимкам потоков серверного Xray. Число чтений включает попытки, которые вернулись без данных. Серверный CPU всей группы и пик памяти измерены в cgroup.</p></details>
+<details><summary>p99 по протоколам, мс</summary>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Vision</th><th>Trojan</th><th>gRPC</th><th>XHTTP</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>NS</td><td><span class="ok">18,765 / 20,808</span></td><td><span class="ok">15,770 / 15,899</span></td><td><span class="ok">13,340 / 17,364</span></td><td><span class="ok">11,810 / 15,922</span></td></tr>
+<tr><td>основной</td><td>128</td><td>SN</td><td><span class="ok">18,381 / 20,606</span></td><td><span class="ok">16,142 / 16,303</span></td><td><span class="ok">12,545 / 16,721</span></td><td><span class="ok">13,668 / 15,999</span></td></tr>
+<tr><td>основной</td><td>16</td><td>NS</td><td><span class="ok">16,045 / 17,197</span></td><td><span class="ok">12,013 / 12,520</span></td><td><span class="ok">8,633 / 10,796</span></td><td><span class="ok">36,966 / 38,670</span></td></tr>
+<tr><td>основной</td><td>16</td><td>SN</td><td><span class="ok">15,983 / 18,300</span></td><td><span class="ok">12,876 / 12,895</span></td><td><span class="ok">10,613 / 11,278</span></td><td><span class="ok">38,459 / 40,060</span></td></tr>
+<tr><td>переносимый</td><td>128</td><td>NS</td><td><span class="ok">16,953 / 22,788</span></td><td><span class="ok">15,197 / 18,534</span></td><td><span class="ok">12,806 / 17,314</span></td><td><span class="ok">12,839 / 16,837</span></td></tr>
+<tr><td>переносимый</td><td>128</td><td>SN</td><td><span class="ok">17,118 / 19,070</span></td><td><span class="warn">15,147 / 14,541</span></td><td><span class="ok">14,029 / 20,967</span></td><td><span class="ok">14,124 / 20,059</span></td></tr>
+<tr><td>переносимый</td><td>16</td><td>NS</td><td><span class="ok">12,724 / 15,522</span></td><td><span class="warn">11,272 / 10,669</span></td><td><span class="ok">7,648 / 9,113</span></td><td><span class="ok">36,748 / 37,731</span></td></tr>
+<tr><td>переносимый</td><td>16</td><td>SN</td><td><span class="ok">14,747 / 15,267</span></td><td><span class="warn">11,195 / 10,071</span></td><td><span class="warn">8,517 / 8,457</span></td><td><span class="ok">37,089 / 37,578</span></td></tr>
+</tbody></table></div>
+<p class="hint">Показатели по отдельным маршрутам могут оказаться выше эталона даже при общей p99 ниже него. Общая p99 вычислена по всем 3 840 обменам.</p></details>
+</section>
+<section class="tab1"><h2>Штатный Caddy &nbsp;·&nbsp; <span class="ok">4 из 4</span> пар прошли все условия</h2>
+<p>Использованы стандартные границы сообщений gRPC.</p>
+<p class="hint">Вверху каждого графика показан результат с наименьшим выигрышем. Длина полосы показывает расход или время относительно эталона. Вертикальная черта отмечает порог. Чем короче полоса, тем лучше. Порядок строк совпадает с таблицей.</p><div class="meters">
+<figure><h3>Время CPU</h3><span class="lead"><span class="ok">−33,50%</span></span>
+<div class="meter"><span>128 CS</span><div class="rail"><i class="good" style="width:59.834%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−34,18%</span></div>
+<div class="meter"><span>128 SC</span><div class="rail"><i class="good" style="width:60.454%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−33,50%</span></div>
+<div class="meter"><span>16 CS</span><div class="rail"><i class="good" style="width:52.735%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−41,99%</span></div>
+<div class="meter"><span>16 SC</span><div class="rail"><i class="good" style="width:54.457%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−40,10%</span></div>
+</figure>
+<figure><h3>Пиковое ОЗУ</h3><span class="lead"><span class="ok">−34,01%</span></span>
+<div class="meter"><span>128 CS</span><div class="rail"><i class="good" style="width:59.995%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−34,01%</span></div>
+<div class="meter"><span>128 SC</span><div class="rail"><i class="good" style="width:59.445%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−34,61%</span></div>
+<div class="meter"><span>16 CS</span><div class="rail"><i class="good" style="width:53.903%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−40,71%</span></div>
+<div class="meter"><span>16 SC</span><div class="rail"><i class="good" style="width:53.462%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−41,19%</span></div>
+</figure>
+<figure><h3>Общая p99</h3><span class="lead"><span class="ok">−6,09%</span></span>
+<div class="meter"><span>128 CS</span><div class="rail"><i class="good" style="width:43.717%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−51,91%</span></div>
+<div class="meter"><span>128 SC</span><div class="rail"><i class="good" style="width:68.777%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−24,35%</span></div>
+<div class="meter"><span>16 CS</span><div class="rail"><i class="good" style="width:83.989%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−7,61%</span></div>
+<div class="meter"><span>16 SC</span><div class="rail"><i class="good" style="width:85.372%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−6,09%</span></div>
+</figure>
+</div><p>Слева в каждой паре Caddy SE, справа штатный Caddy. В столбце порядка первая буква обозначает участника на CPU 5, вторая на CPU 6. S — Caddy SE, C — штатный Caddy.</p>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Мбит/с</th><th>CPU, с</th><th>Пик, МиБ</th><th>p99, мс</th><th>Цель</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>CS</td><td>167,788 / 167,631</td><td>13,627 / 20,705</td><td>103,781 / 157,258</td><td>15,589 / 32,417</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>128</td><td>SC</td><td>167,797 / 167,797</td><td>13,647 / 20,522</td><td>102,422 / 156,633</td><td>13,659 / 18,055</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>16</td><td>CS</td><td>20,975 / 20,976</td><td>6,433 / 11,090</td><td>83,242 / 140,391</td><td>35,220 / 38,122</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>16</td><td>SC</td><td>20,975 / 20,976</td><td>6,419 / 10,716</td><td>83,121 / 141,344</td><td>36,007 / 38,342</td><td><span class="ok">да</span></td></tr>
+</tbody></table></div>
+<details open><summary>Чтения, переключения и затраты Xray</summary>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Чтения Xray</th><th>Δ</th><th>Переключения</th><th>Δ</th><th>CPU Xray, с</th><th>CPU прокси, с</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>CS</td><td>102 041 / 119 720</td><td>−14,77%</td><td>76 061 / 135 697</td><td>−43,95%</td><td>8,349 / 9,014</td><td>5,278 / 11,691</td></tr>
+<tr><td>основной</td><td>128</td><td>SC</td><td>102 785 / 119 968</td><td>−14,32%</td><td>77 081 / 138 183</td><td>−44,22%</td><td>8,376 / 9,008</td><td>5,271 / 11,514</td></tr>
+<tr><td>основной</td><td>16</td><td>CS</td><td>43 069 / 60 081</td><td>−28,32%</td><td>47 371 / 74 851</td><td>−36,71%</td><td>3,761 / 4,410</td><td>2,672 / 6,680</td></tr>
+<tr><td>основной</td><td>16</td><td>SC</td><td>43 085 / 60 266</td><td>−28,51%</td><td>47 555 / 74 929</td><td>−36,53%</td><td>3,801 / 4,297</td><td>2,618 / 6,419</td></tr>
+</tbody></table></div>
+<p class="hint">Чтения и переключения получены по доступным снимкам потоков серверного Xray. Число чтений включает попытки, которые вернулись без данных. Серверный CPU всей группы и пик памяти измерены в cgroup.</p></details>
+<details><summary>p99 по протоколам, мс</summary>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Vision</th><th>Trojan</th><th>gRPC</th><th>XHTTP</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>CS</td><td><span class="ok">17,379 / 29,224</span></td><td><span class="ok">15,211 / 27,173</span></td><td><span class="ok">15,405 / 43,804</span></td><td><span class="ok">15,443 / 30,322</span></td></tr>
+<tr><td>основной</td><td>128</td><td>SC</td><td><span class="ok">16,353 / 20,557</span></td><td><span class="ok">13,135 / 17,649</span></td><td><span class="ok">10,806 / 18,055</span></td><td><span class="ok">11,916 / 16,139</span></td></tr>
+<tr><td>основной</td><td>16</td><td>CS</td><td><span class="ok">12,642 / 19,521</span></td><td><span class="ok">10,441 / 12,548</span></td><td><span class="ok">7,969 / 8,921</span></td><td><span class="ok">38,215 / 41,741</span></td></tr>
+<tr><td>основной</td><td>16</td><td>SC</td><td><span class="ok">16,202 / 19,632</span></td><td><span class="ok">11,997 / 12,995</span></td><td><span class="ok">9,686 / 10,950</span></td><td><span class="ok">38,387 / 44,113</span></td></tr>
+</tbody></table></div>
+<p class="hint">Показатели по отдельным маршрутам могут оказаться выше эталона даже при общей p99 ниже него. Общая p99 вычислена по всем 3 840 обменам.</p></details>
+</section>
+<section class="tab2"><h2>nginx · Tun &nbsp;·&nbsp; <span class="warn">6 из 8</span> пар прошли все условия</h2>
+<p>Отдельный режим для заранее известного потока Xray /grpc/Tun. Готовые сообщения с байтами потока разрешено объединять. Он выключен по умолчанию.</p>
+<p class="hint">Вверху каждого графика показан результат с наименьшим выигрышем. Длина полосы показывает расход или время относительно эталона. Вертикальная черта отмечает порог. Чем короче полоса, тем лучше. Порядок строк совпадает с таблицей.</p><div class="meters">
+<figure><h3>Время CPU</h3><span class="lead"><span class="warn">−17,98%</span></span>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:67.313%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−25,96%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:70.494%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−22,46%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:68.103%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−25,09%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:71.566%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−21,28%</span></div>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:68.683%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−24,45%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:72.101%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−20,69%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:71.631%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−21,21%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="bad" style="width:74.567%"></i><b class="rule" style="left:72.727%"></b></div><span class="warn">−17,98%</span></div>
+</figure>
+<figure><h3>Пиковое ОЗУ</h3><span class="lead"><span class="ok">−26,93%</span></span>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:45.375%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−50,09%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:45.833%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−49,58%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:66.301%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−27,07%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:65.889%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−27,52%</span></div>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:44.858%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−50,66%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:45.709%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−49,72%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:65.368%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−28,09%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:66.431%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−26,93%</span></div>
+</figure>
+<figure><h3>Общая p99</h3><span class="lead"><span class="warn">+1,60%</span></span>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:75.498%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−16,95%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="good" style="width:79.705%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−12,32%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:87.206%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−4,07%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:89.860%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−1,15%</span></div>
+<div class="meter"><span>128 NS</span><div class="rail"><i class="good" style="width:80.584%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−11,36%</span></div>
+<div class="meter"><span>128 SN</span><div class="rail"><i class="bad" style="width:92.365%"></i><b class="rule" style="left:90.909%"></b></div><span class="warn">+1,60%</span></div>
+<div class="meter"><span>16 NS</span><div class="rail"><i class="good" style="width:87.980%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−3,22%</span></div>
+<div class="meter"><span>16 SN</span><div class="rail"><i class="good" style="width:89.291%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−1,78%</span></div>
+</figure>
+</div><p>Слева в каждой паре Caddy SE, справа nginx. В столбце порядка первая буква обозначает участника на CPU 5, вторая на CPU 6. S — Caddy SE, N — nginx.</p>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Мбит/с</th><th>CPU, с</th><th>Пик, МиБ</th><th>p99, мс</th><th>Цель</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>NS</td><td>167,799 / 167,800</td><td>12,953 / 17,494</td><td>71,273 / 142,797</td><td>15,631 / 18,822</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>128</td><td>SN</td><td>167,801 / 167,799</td><td>13,448 / 17,343</td><td>71,027 / 140,883</td><td>16,503 / 18,823</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>16</td><td>NS</td><td>20,975 / 20,976</td><td>6,234 / 8,321</td><td>77,922 / 106,844</td><td>35,100 / 36,591</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>16</td><td>SN</td><td>20,976 / 20,976</td><td>6,830 / 8,675</td><td>78,664 / 108,535</td><td>35,762 / 36,180</td><td><span class="ok">да</span></td></tr>
+<tr><td>переносимый</td><td>128</td><td>NS</td><td>167,800 / 167,798</td><td>12,582 / 16,653</td><td>71,172 / 144,238</td><td>13,664 / 15,415</td><td><span class="ok">да</span></td></tr>
+<tr><td>переносимый</td><td>128</td><td>SN</td><td>167,792 / 167,802</td><td>12,809 / 16,151</td><td>71,621 / 142,445</td><td>15,515 / 15,270</td><td><span class="warn">нет</span></td></tr>
+<tr><td>переносимый</td><td>16</td><td>NS</td><td>20,976 / 20,976</td><td>6,351 / 8,061</td><td>78,301 / 108,895</td><td>34,936 / 36,099</td><td><span class="ok">да</span></td></tr>
+<tr><td>переносимый</td><td>16</td><td>SN</td><td>20,976 / 20,976</td><td>6,347 / 7,738</td><td>78,672 / 107,660</td><td>35,274 / 35,914</td><td><span class="warn">нет</span></td></tr>
+</tbody></table></div>
+<details open><summary>Чтения, переключения и затраты Xray</summary>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Чтения Xray</th><th>Δ</th><th>Переключения</th><th>Δ</th><th>CPU Xray, с</th><th>CPU прокси, с</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>NS</td><td>102 745 / 101 843</td><td>+0,89%</td><td>76 037 / 121 952</td><td>−37,65%</td><td>7,951 / 8,416</td><td>5,002 / 9,078</td></tr>
+<tr><td>основной</td><td>128</td><td>SN</td><td>103 660 / 101 395</td><td>+2,23%</td><td>77 554 / 121 240</td><td>−36,03%</td><td>8,191 / 8,313</td><td>5,257 / 9,030</td></tr>
+<tr><td>основной</td><td>16</td><td>NS</td><td>43 329 / 50 112</td><td>−13,54%</td><td>47 669 / 65 329</td><td>−27,03%</td><td>3,669 / 4,336</td><td>2,565 / 3,986</td></tr>
+<tr><td>основной</td><td>16</td><td>SN</td><td>43 311 / 49 962</td><td>−13,31%</td><td>48 259 / 65 325</td><td>−26,12%</td><td>4,033 / 4,516</td><td>2,797 / 4,159</td></tr>
+<tr><td>переносимый</td><td>128</td><td>NS</td><td>103 756 / 101 166</td><td>+2,56%</td><td>76 188 / 120 979</td><td>−37,02%</td><td>7,702 / 7,959</td><td>4,880 / 8,694</td></tr>
+<tr><td>переносимый</td><td>128</td><td>SN</td><td>104 381 / 101 252</td><td>+3,09%</td><td>77 327 / 120 920</td><td>−36,05%</td><td>7,836 / 7,746</td><td>4,973 / 8,405</td></tr>
+<tr><td>переносимый</td><td>16</td><td>NS</td><td>43 367 / 50 145</td><td>−13,52%</td><td>47 718 / 65 015</td><td>−26,60%</td><td>3,715 / 4,221</td><td>2,636 / 3,839</td></tr>
+<tr><td>переносимый</td><td>16</td><td>SN</td><td>43 290 / 50 205</td><td>−13,77%</td><td>47 566 / 64 135</td><td>−25,83%</td><td>3,734 / 4,001</td><td>2,613 / 3,737</td></tr>
+</tbody></table></div>
+<p class="hint">Чтения и переключения получены по доступным снимкам потоков серверного Xray. Число чтений включает попытки, которые вернулись без данных. Серверный CPU всей группы и пик памяти измерены в cgroup.</p></details>
+<details><summary>p99 по протоколам, мс</summary>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Vision</th><th>Trojan</th><th>gRPC</th><th>XHTTP</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>NS</td><td><span class="ok">17,233 / 22,327</span></td><td><span class="ok">16,510 / 18,822</span></td><td><span class="ok">13,784 / 17,085</span></td><td><span class="ok">14,615 / 15,794</span></td></tr>
+<tr><td>основной</td><td>128</td><td>SN</td><td><span class="ok">17,952 / 19,269</span></td><td><span class="ok">15,656 / 18,098</span></td><td><span class="ok">17,499 / 18,936</span></td><td><span class="ok">14,205 / 18,499</span></td></tr>
+<tr><td>основной</td><td>16</td><td>NS</td><td><span class="ok">12,847 / 15,651</span></td><td><span class="warn">11,778 / 11,094</span></td><td><span class="ok">7,988 / 8,614</span></td><td><span class="ok">36,904 / 38,697</span></td></tr>
+<tr><td>основной</td><td>16</td><td>SN</td><td><span class="ok">13,290 / 15,695</span></td><td><span class="warn">11,528 / 11,022</span></td><td><span class="warn">9,750 / 9,322</span></td><td><span class="ok">37,799 / 38,974</span></td></tr>
+<tr><td>переносимый</td><td>128</td><td>NS</td><td><span class="ok">16,081 / 17,471</span></td><td><span class="ok">13,145 / 13,171</span></td><td><span class="ok">10,787 / 14,662</span></td><td><span class="ok">11,994 / 14,781</span></td></tr>
+<tr><td>переносимый</td><td>128</td><td>SN</td><td><span class="warn">18,402 / 17,527</span></td><td><span class="warn">15,905 / 13,770</span></td><td><span class="ok">13,288 / 13,875</span></td><td><span class="ok">12,790 / 14,082</span></td></tr>
+<tr><td>переносимый</td><td>16</td><td>NS</td><td><span class="ok">13,213 / 15,315</span></td><td><span class="warn">10,374 / 9,953</span></td><td><span class="ok">9,161 / 9,573</span></td><td><span class="ok">36,968 / 39,203</span></td></tr>
+<tr><td>переносимый</td><td>16</td><td>SN</td><td><span class="ok">13,321 / 15,519</span></td><td><span class="warn">10,957 / 8,982</span></td><td><span class="warn">8,816 / 8,462</span></td><td><span class="ok">37,545 / 38,584</span></td></tr>
+</tbody></table></div>
+<p class="hint">Показатели по отдельным маршрутам могут оказаться выше эталона даже при общей p99 ниже него. Общая p99 вычислена по всем 3 840 обменам.</p></details>
+</section>
+<section class="tab3"><h2>Штатный Caddy · Tun &nbsp;·&nbsp; <span class="ok">4 из 4</span> пар прошли все условия</h2>
+<p>Отдельный режим для заранее известного потока Xray /grpc/Tun. Готовые сообщения с байтами потока разрешено объединять. Он выключен по умолчанию.</p>
+<p class="hint">Вверху каждого графика показан результат с наименьшим выигрышем. Длина полосы показывает расход или время относительно эталона. Вертикальная черта отмечает порог. Чем короче полоса, тем лучше. Порядок строк совпадает с таблицей.</p><div class="meters">
+<figure><h3>Время CPU</h3><span class="lead"><span class="ok">−37,05%</span></span>
+<div class="meter"><span>128 CS</span><div class="rail"><i class="good" style="width:55.980%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−38,42%</span></div>
+<div class="meter"><span>128 SC</span><div class="rail"><i class="good" style="width:57.228%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−37,05%</span></div>
+<div class="meter"><span>16 CS</span><div class="rail"><i class="good" style="width:53.619%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−41,02%</span></div>
+<div class="meter"><span>16 SC</span><div class="rail"><i class="good" style="width:52.875%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−41,84%</span></div>
+</figure>
+<figure><h3>Пиковое ОЗУ</h3><span class="lead"><span class="ok">−44,71%</span></span>
+<div class="meter"><span>128 CS</span><div class="rail"><i class="good" style="width:41.283%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−54,59%</span></div>
+<div class="meter"><span>128 SC</span><div class="rail"><i class="good" style="width:41.277%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−54,60%</span></div>
+<div class="meter"><span>16 CS</span><div class="rail"><i class="good" style="width:50.209%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−44,77%</span></div>
+<div class="meter"><span>16 SC</span><div class="rail"><i class="good" style="width:50.265%"></i><b class="rule" style="left:72.727%"></b></div><span class="ok">−44,71%</span></div>
+</figure>
+<figure><h3>Общая p99</h3><span class="lead"><span class="ok">−7,50%</span></span>
+<div class="meter"><span>128 CS</span><div class="rail"><i class="good" style="width:29.382%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−67,68%</span></div>
+<div class="meter"><span>128 SC</span><div class="rail"><i class="good" style="width:14.254%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−84,32%</span></div>
+<div class="meter"><span>16 CS</span><div class="rail"><i class="good" style="width:84.095%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−7,50%</span></div>
+<div class="meter"><span>16 SC</span><div class="rail"><i class="good" style="width:78.135%"></i><b class="rule" style="left:90.909%"></b></div><span class="ok">−14,05%</span></div>
+</figure>
+</div><p>Слева в каждой паре Caddy SE, справа штатный Caddy. В столбце порядка первая буква обозначает участника на CPU 5, вторая на CPU 6. S — Caddy SE, C — штатный Caddy.</p>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Мбит/с</th><th>CPU, с</th><th>Пик, МиБ</th><th>p99, мс</th><th>Цель</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>CS</td><td>167,787 / 167,798</td><td>17,026 / 27,649</td><td>71,715 / 157,922</td><td>19,938 / 61,687</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>128</td><td>SC</td><td>167,772 / 167,735</td><td>17,593 / 27,947</td><td>71,688 / 157,887</td><td>22,492 / 143,450</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>16</td><td>CS</td><td>20,975 / 20,975</td><td>7,274 / 12,332</td><td>77,508 / 140,336</td><td>36,324 / 39,268</td><td><span class="ok">да</span></td></tr>
+<tr><td>основной</td><td>16</td><td>SC</td><td>20,975 / 20,976</td><td>7,204 / 12,387</td><td>77,324 / 139,848</td><td>36,294 / 42,227</td><td><span class="ok">да</span></td></tr>
+</tbody></table></div>
+<details open><summary>Чтения, переключения и затраты Xray</summary>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Чтения Xray</th><th>Δ</th><th>Переключения</th><th>Δ</th><th>CPU Xray, с</th><th>CPU прокси, с</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>CS</td><td>99 865 / 118 462</td><td>−15,70%</td><td>76 665 / 131 009</td><td>−41,48%</td><td>10,084 / 11,522</td><td>6,941 / 16,126</td></tr>
+<tr><td>основной</td><td>128</td><td>SC</td><td>99 538 / 118 085</td><td>−15,71%</td><td>77 614 / 130 869</td><td>−40,69%</td><td>10,463 / 11,859</td><td>7,130 / 16,088</td></tr>
+<tr><td>основной</td><td>16</td><td>CS</td><td>43 221 / 59 966</td><td>−27,92%</td><td>49 111 / 75 819</td><td>−35,23%</td><td>4,340 / 4,881</td><td>2,934 / 7,451</td></tr>
+<tr><td>основной</td><td>16</td><td>SC</td><td>43 198 / 60 173</td><td>−28,21%</td><td>48 626 / 75 728</td><td>−35,79%</td><td>4,301 / 4,925</td><td>2,903 / 7,461</td></tr>
+</tbody></table></div>
+<p class="hint">Чтения и переключения получены по доступным снимкам потоков серверного Xray. Число чтений включает попытки, которые вернулись без данных. Серверный CPU всей группы и пик памяти измерены в cgroup.</p></details>
+<details><summary>p99 по протоколам, мс</summary>
+<div class="scroll"><table><thead><tr><th>Прогон</th><th>КиБ</th><th>Порядок</th><th>Vision</th><th>Trojan</th><th>gRPC</th><th>XHTTP</th></tr></thead><tbody>
+<tr><td>основной</td><td>128</td><td>CS</td><td><span class="ok">20,467 / 49,034</span></td><td><span class="ok">18,564 / 45,983</span></td><td><span class="ok">19,938 / 74,051</span></td><td><span class="ok">20,812 / 73,722</span></td></tr>
+<tr><td>основной</td><td>128</td><td>SC</td><td><span class="ok">21,635 / 100,245</span></td><td><span class="ok">21,335 / 93,714</span></td><td><span class="ok">24,790 / 196,448</span></td><td><span class="ok">21,895 / 164,862</span></td></tr>
+<tr><td>основной</td><td>16</td><td>CS</td><td><span class="ok">16,014 / 24,324</span></td><td><span class="ok">13,343 / 19,234</span></td><td><span class="ok">9,527 / 11,090</span></td><td><span class="ok">38,122 / 43,005</span></td></tr>
+<tr><td>основной</td><td>16</td><td>SC</td><td><span class="ok">16,392 / 25,899</span></td><td><span class="ok">13,079 / 26,381</span></td><td><span class="ok">12,663 / 16,946</span></td><td><span class="ok">39,353 / 51,977</span></td></tr>
+</tbody></table></div>
+<p class="hint">Показатели по отдельным маршрутам могут оказаться выше эталона даже при общей p99 ниже него. Общая p99 вычислена по всем 3 840 обменам.</p></details>
+</section>
+<h2>Память до нагрузки</h2><p>Медиана показаний memory.current до TLS, МиБ. Каждая строка охватывает четыре стартовых сравнения в основном режиме без объединения сообщений.</p>
+<div class="scroll"><table><thead><tr><th>Участник</th><th>Серия</th><th>Вся группа</th><th>Прокси</th><th>Xray</th><th>Прокси PSS anon</th><th>Прокси PSS</th></tr></thead><tbody>
+<tr><td>Caddy SE</td><td>Caddy</td><td>10,924</td><td>4,311</td><td>6,303</td><td>3,672</td><td>21,007</td></tr>
+<tr><td>Штатный Caddy</td><td>Caddy</td><td>18,127</td><td>11,562</td><td>6,486</td><td>10,848</td><td>46,322</td></tr>
+<tr><td>Caddy SE</td><td>nginx</td><td>11,012</td><td>4,312</td><td>6,541</td><td>3,666</td><td>21,047</td></tr>
+<tr><td>nginx</td><td>nginx</td><td>9,883</td><td>3,381</td><td>6,330</td><td>2,363</td><td>9,738</td></tr>
+</tbody></table></div>
+<p class="hint">Счётчик группы снимается отдельно. Отдельные медианы могут не складываться. PSS распределяет общие физические страницы между процессами, включая отображённые файлы.</p>
+<h2>Разное число туннелей</h2><p>Дополнительные прогоны против nginx с равной долей четырёх протоколов. На каждый туннель приходится десять обменов. Число волн показывает, сколько раз стенд открывал новую группу туннелей. Эти измерения не входят в зачёт выше.</p>
+<details><summary>finch · предыдущая сборка, отдельный контроль · 11 из 20 пар прошли все условия</summary>
+<p>В каждой ячейке сначала SE, затем nginx. Отрицательный процент означает снижение. Порядок SN ставит SE на CPU 5, NS на CPU 6.</p>
+<div class="scroll"><table><thead><tr><th>Туннели × волны</th><th>gRPC</th><th>КиБ</th><th>Обменов/с</th><th>Порядок</th><th>Мбит/с</th><th>CPU, с</th><th>Δ CPU</th><th>Пик, МиБ</th><th>Δ пика</th><th>p99, мс</th><th>Δ p99</th><th>Цель</th></tr></thead><tbody>
+<tr><td>96 × 4</td><td>обычный</td><td>16</td><td>80</td><td>NS</td><td>20,976 / 20,975</td><td>4,725 / 6,111</td><td><span class="ok">−22,68%</span></td><td>35,570 / 38,859</td><td><span class="warn">−8,46%</span></td><td>34,179 / 34,666</td><td><span class="ok">−1,40%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>96 × 4</td><td>обычный</td><td>16</td><td>80</td><td>SN</td><td>20,976 / 20,976</td><td>5,411 / 6,484</td><td><span class="warn">−16,55%</span></td><td>34,598 / 39,719</td><td><span class="warn">−12,89%</span></td><td>35,094 / 35,071</td><td><span class="warn">+0,07%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>96 × 4</td><td>обычный</td><td>128</td><td>80</td><td>NS</td><td>167,799 / 167,802</td><td>10,489 / 13,989</td><td><span class="ok">−25,02%</span></td><td>43,379 / 50,285</td><td><span class="warn">−13,73%</span></td><td>10,292 / 11,381</td><td><span class="ok">−9,57%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>96 × 4</td><td>обычный</td><td>128</td><td>80</td><td>SN</td><td>167,800 / 167,801</td><td>10,691 / 13,974</td><td><span class="ok">−23,49%</span></td><td>42,645 / 51,137</td><td><span class="warn">−16,61%</span></td><td>10,674 / 11,662</td><td><span class="ok">−8,47%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>96 × 4</td><td>Tun</td><td>16</td><td>80</td><td>NS</td><td>20,976 / 20,976</td><td>4,759 / 6,361</td><td><span class="ok">−25,19%</span></td><td>33,926 / 38,863</td><td><span class="warn">−12,70%</span></td><td>33,760 / 34,877</td><td><span class="ok">−3,20%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>96 × 4</td><td>Tun</td><td>16</td><td>80</td><td>SN</td><td>20,976 / 20,976</td><td>5,386 / 6,245</td><td><span class="warn">−13,74%</span></td><td>33,879 / 39,949</td><td><span class="warn">−15,20%</span></td><td>34,876 / 34,669</td><td><span class="warn">+0,60%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>96 × 4</td><td>Tun</td><td>128</td><td>80</td><td>NS</td><td>167,801 / 167,802</td><td>10,550 / 14,161</td><td><span class="ok">−25,50%</span></td><td>32,223 / 50,379</td><td><span class="ok">−36,04%</span></td><td>10,365 / 11,265</td><td><span class="ok">−7,99%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>96 × 4</td><td>Tun</td><td>128</td><td>80</td><td>SN</td><td>167,803 / 167,798</td><td>11,606 / 14,990</td><td><span class="ok">−22,58%</span></td><td>32,680 / 50,512</td><td><span class="ok">−35,30%</span></td><td>14,772 / 18,580</td><td><span class="ok">−20,49%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>192 × 2</td><td>обычный</td><td>16</td><td>80</td><td>NS</td><td>20,976 / 20,976</td><td>5,097 / 6,292</td><td><span class="warn">−18,99%</span></td><td>51,309 / 63,477</td><td><span class="warn">−19,17%</span></td><td>33,947 / 34,745</td><td><span class="ok">−2,30%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>192 × 2</td><td>обычный</td><td>16</td><td>80</td><td>SN</td><td>20,976 / 20,975</td><td>5,076 / 6,408</td><td><span class="ok">−20,79%</span></td><td>51,168 / 63,020</td><td><span class="warn">−18,81%</span></td><td>34,351 / 34,837</td><td><span class="ok">−1,40%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>192 × 2</td><td>обычный</td><td>128</td><td>80</td><td>NS</td><td>167,805 / 167,802</td><td>11,435 / 14,760</td><td><span class="ok">−22,53%</span></td><td>64,395 / 81,832</td><td><span class="ok">−21,31%</span></td><td>13,061 / 14,003</td><td><span class="ok">−6,73%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>192 × 2</td><td>обычный</td><td>128</td><td>80</td><td>SN</td><td>167,804 / 167,803</td><td>10,877 / 14,049</td><td><span class="ok">−22,58%</span></td><td>63,695 / 81,180</td><td><span class="ok">−21,54%</span></td><td>11,831 / 12,369</td><td><span class="ok">−4,34%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>192 × 2</td><td>Tun</td><td>16</td><td>80</td><td>NS</td><td>20,976 / 20,976</td><td>4,714 / 6,253</td><td><span class="ok">−24,62%</span></td><td>49,113 / 63,840</td><td><span class="ok">−23,07%</span></td><td>33,826 / 34,537</td><td><span class="ok">−2,06%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>192 × 2</td><td>Tun</td><td>16</td><td>80</td><td>SN</td><td>20,976 / 20,976</td><td>4,906 / 6,462</td><td><span class="ok">−24,08%</span></td><td>48,184 / 63,738</td><td><span class="ok">−24,40%</span></td><td>34,213 / 35,122</td><td><span class="ok">−2,59%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>192 × 2</td><td>Tun</td><td>128</td><td>80</td><td>NS</td><td>167,795 / 167,798</td><td>10,422 / 13,739</td><td><span class="ok">−24,14%</span></td><td>45,297 / 80,234</td><td><span class="ok">−43,54%</span></td><td>10,503 / 11,839</td><td><span class="ok">−11,29%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>192 × 2</td><td>Tun</td><td>128</td><td>80</td><td>SN</td><td>167,803 / 167,802</td><td>11,615 / 13,997</td><td><span class="warn">−17,02%</span></td><td>45,109 / 84,012</td><td><span class="ok">−46,31%</span></td><td>12,079 / 11,632</td><td><span class="warn">+3,85%</span></td><td><span class="warn">нет</span></td></tr>
+<tr><td>512 × 1</td><td>обычный</td><td>16</td><td>128</td><td>NS</td><td>33,553 / 33,551</td><td>6,051 / 8,216</td><td><span class="ok">−26,35%</span></td><td>106,379 / 135,617</td><td><span class="ok">−21,56%</span></td><td>34,378 / 36,182</td><td><span class="ok">−4,98%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>512 × 1</td><td>обычный</td><td>16</td><td>128</td><td>SN</td><td>33,553 / 33,552</td><td>6,430 / 8,364</td><td><span class="ok">−23,13%</span></td><td>106,660 / 135,867</td><td><span class="ok">−21,50%</span></td><td>34,874 / 36,122</td><td><span class="ok">−3,46%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>512 × 1</td><td>обычный</td><td>128</td><td>128</td><td>NS</td><td>268,455 / 268,456</td><td>15,603 / 19,938</td><td><span class="ok">−21,74%</span></td><td>132,570 / 177,809</td><td><span class="ok">−25,44%</span></td><td>14,357 / 21,758</td><td><span class="ok">−34,02%</span></td><td><span class="ok">да</span></td></tr>
+<tr><td>512 × 1</td><td>обычный</td><td>128</td><td>128</td><td>SN</td><td>268,458 / 268,456</td><td>14,308 / 18,916</td><td><span class="ok">−24,36%</span></td><td>129,867 / 181,992</td><td><span class="ok">−28,64%</span></td><td>13,446 / 17,490</td><td><span class="ok">−23,12%</span></td><td><span class="ok">да</span></td></tr>
+</tbody></table></div>
+<p class="hint"><a href="protocols.md">Счётчики Xray и задержки по протоколам</a></p></details>
+<footer><a href="README.md">Методика</a> &nbsp;·&nbsp; <a href="results.csv">Сравнения CSV</a> &nbsp;·&nbsp; <a href="baseline.csv">Память CSV</a> &nbsp;·&nbsp; <a href="diagnostics.md">Диагностика</a></footer></main></html>

@@ -1,1 +1,4 @@
 * text=auto eol=lf
+# Preserve the measured build kit and benchmark checksums on every platform.
+benchmarks/siskin/** -text -eol
+experimental/siskin/kit/** -text -eol

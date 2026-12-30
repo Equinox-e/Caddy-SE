@@ -1,0 +1,982 @@
+diff --git a/caddy-l4/layer4/routes.go b/caddy-l4/layer4/routes.go
+--- a/caddy-l4/layer4/routes.go
++++ b/caddy-l4/layer4/routes.go
+@@ -231,7 +231,14 @@
+ 						return err
+ 					}
+ 
++					if cx.seEligible {
++						cx.seEligible = false
++						if len(route.handlers) == 1 {
++							_, cx.seEligible = route.handlers[0].(interface{ SEStreamTerminal() })
++						}
++					}
+ 					resume, proceed, err := route.dispatch(cx)
++					cx.seEligible = false
+ 					if err != nil || !proceed {
+ 						return err
+ 					}
+@@ -263,3 +270,20 @@
+ 		}
+ 	})
+ }
++
++func (routes RouteList) exclusiveMatches() bool {
++	if routes.NeedsUnreadTCP() {
++		return false
++	}
++	for _, r := range routes {
++		for _, set := range r.matcherSets {
++			for _, m := range set {
++				t, ok := m.(interface{ SEExclusiveMatch() bool })
++				if !ok || !t.SEExclusiveMatch() {
++					return false
++				}
++			}
++		}
++	}
++	return true
++}
+diff --git a/caddy-l4/layer4/connection.go b/caddy-l4/layer4/connection.go
+--- a/caddy-l4/layer4/connection.go
++++ b/caddy-l4/layer4/connection.go
+@@ -91,10 +91,12 @@
+ 
+ 	Logger *zap.Logger
+ 
+-	buf          []byte // stores matching data
+-	offset       int
+-	frozenOffset int
+-	matching     bool
++	buf                    []byte // stores matching data
++	loan                   *matchBufferLoan
++	offset                 int
++	frozenOffset           int
++	matching               bool
++	seEligible, seDetached bool
+ 
+ 	bytesRead, bytesWritten uint64
+ 	kernelPeekMode          bool
+@@ -185,6 +187,7 @@
+ // a connection is wrapped by a package that does not support
+ // our Connection type (for example, `tls.Server()`).
+ func (cx *Connection) Wrap(conn net.Conn) *Connection {
++	cx.keepMatchBuffer()
+ 	return &Connection{
+ 		Conn:         conn,
+ 		Context:      cx.Context,
+@@ -317,7 +320,7 @@
+ 	if _, ok := cx.Conn.(*net.TCPConn); !ok || !cx.matching || cx.isPacketConn {
+ 		return nil
+ 	}
+-	return cx.MatchingBytes()
++	return cx.buf[cx.offset:]
+ }
+ 
+ // MatchingBytes returns all bytes currently available for matching. This is only intended for reading.
+@@ -325,6 +328,7 @@
+ // Use of this for matching purpose should be accompanied by corresponding error value,
+ // ErrConsumedAllPrefetchedBytes and ErrMatchingBufferFull, if not matched.
+ func (cx *Connection) MatchingBytes() []byte {
++	cx.keepMatchBuffer()
+ 	return cx.buf[cx.offset:]
+ }
+ 
+@@ -371,3 +375,34 @@
+ func (cx *Connection) RecordKernelRead(n uint64) { atomic.AddUint64(&cx.bytesRead, uint64(n)) }
+ 
+ func (cx *Connection) RecordKernelWritten(n uint64) { atomic.AddUint64(&cx.bytesWritten, uint64(n)) }
++
++// The ticket is issued only for a top-level raw TCP route. This excludes
++// wrapped streams, arbitrary matchers, nested handlers and debug observers.
++func (cx *Connection) SECanDelegate() bool {
++	return cx.seEligible && !cx.seDetached && cx.loan != nil && cx.loan.owner == cx && !cx.loan.shared && !cx.matching && !cx.isPacketConn && !cx.kernelPeekMode
++}
++func (cx *Connection) SEDelegated() { cx.seDetached = true }
++
++// A dedicated server can recycle a private TCP match buffer after a
++// successful handoff. Wrapping or exposing a general byte view makes the
++// original end-of-handler lifetime necessary. FrozenTCPPrefix, in contrast,
++// has a synchronous, non-retaining contract.
++type matchBufferLoan struct {
++	owner  *Connection
++	value  any
++	shared bool
++}
++
++func (cx *Connection) keepMatchBuffer() {
++	if loan := cx.loan; loan != nil && !loan.shared {
++		loan.shared = true
++	}
++}
++
++func (cx *Connection) returnMatchBuffer() {
++	if loan := cx.loan; loan != nil && loan.owner == cx {
++		cx.loan = nil
++		cx.buf = nil
++		bufPool.Put(loan.value)
++	}
++}
+diff --git a/caddy-l4/layer4/prefetched_stream_linux.go b/caddy-l4/layer4/prefetched_stream_linux.go
+--- a/caddy-l4/layer4/prefetched_stream_linux.go
++++ b/caddy-l4/layer4/prefetched_stream_linux.go
+@@ -7,6 +7,8 @@
+ 	"io"
+ )
+ 
++const earlyMatchRelease = true
++
+ // WritePrefetchedStream forwards buffered input once, without an intermediate
+ // copy or another socket read. Prefetch has already accounted for these bytes.
+ // Call only after matching, before starting to read the unwrapped stream.
+@@ -14,7 +16,7 @@
+ 	if cx.matching || cx.isPacketConn || cx.KernelPeekReady() {
+ 		return errors.New("layer4: cannot forward prefetched stream in this state")
+ 	}
+-	pending := cx.MatchingBytes()
++	pending := cx.buf[cx.offset:]
+ 	if len(pending) == 0 {
+ 		return nil
+ 	}
+@@ -26,6 +28,10 @@
+ 	if cx.offset == len(cx.buf) {
+ 		cx.offset = 0
+ 		cx.buf = cx.buf[:0]
++		// io.Writer must not retain pending after Write returns.
++		if err == nil && cx.loan != nil && !cx.loan.shared {
++			cx.returnMatchBuffer()
++		}
+ 	} else if err == nil {
+ 		return io.ErrShortWrite
+ 	}
+diff --git a/caddy-l4/layer4/server.go b/caddy-l4/layer4/server.go
+--- a/caddy-l4/layer4/server.go
++++ b/caddy-l4/layer4/server.go
+@@ -54,6 +54,7 @@
+ 	logger        *zap.Logger
+ 	listenAddrs   []caddy.NetworkAddress
+ 	compiledRoute Handler
++	seExclusive   bool
+ }
+ 
+ // Provision sets up the server.
+@@ -82,6 +83,7 @@
+ 	if err != nil {
+ 		return err
+ 	}
++	s.seExclusive = s.Routes.exclusiveMatches()
+ 	s.compiledRoute = s.Routes.Compile(s.logger, time.Duration(s.MatchingTimeout), nopHandler{})
+ 
+ 	return nil
+@@ -181,13 +183,22 @@
+ }
+ 
+ func (s *Server) handle(conn net.Conn) {
+-	defer func() { _ = conn.Close() }()
+-
+-	buf := bufPool.Get().([]byte)
+-	buf = buf[:0]
+-	defer bufPool.Put(buf)
+-
+-	cx := WrapConnection(conn, buf, s.logger)
++	var cx *Connection
++	defer func() {
++		if cx == nil || !cx.seDetached {
++			_ = conn.Close()
++		}
++	}()
++
++	pooled := bufPool.Get()
++	cx = WrapConnection(conn, pooled.([]byte)[:0], s.logger)
++	if _, ok := conn.(*net.TCPConn); earlyMatchRelease && ok {
++		cx.seEligible = s.seExclusive && !s.logger.Core().Enabled(zap.DebugLevel)
++		cx.loan = &matchBufferLoan{owner: cx, value: pooled}
++		defer cx.returnMatchBuffer()
++	} else {
++		defer bufPool.Put(pooled)
++	}
+ 
+ 	if event := s.logger.Check(zap.DebugLevel, "started handling connection"); event != nil {
+ 		event.Write(
+@@ -199,6 +210,9 @@
+ 
+ 	start := time.Now()
+ 	err := s.compiledRoute.Handle(cx)
++	if cx.seDetached {
++		return
++	}
+ 	duration := time.Since(start)
+ 	if err != nil {
+ 		s.logger.Error("handling connection",
+diff --git a/caddy-l4/layer4/match_release_default.go b/caddy-l4/layer4/match_release_default.go
+new file mode 100644
+--- /dev/null
++++ b/caddy-l4/layer4/match_release_default.go
+@@ -0,0 +1,5 @@
++//go:build !linux || !se_ready
++
++package layer4
++
++const earlyMatchRelease = false
+diff --git a/caddy-l4/layer4/gate_loan_linux_test.go b/caddy-l4/layer4/gate_loan_linux_test.go
+new file mode 100644
+--- /dev/null
++++ b/caddy-l4/layer4/gate_loan_linux_test.go
+@@ -0,0 +1,98 @@
++//go:build linux && se_ready
++
++package layer4
++
++import (
++	"bytes"
++	"errors"
++	"io"
++	"net"
++	"testing"
++)
++
++type loanWriter struct {
++	n   int
++	err error
++}
++
++func (w loanWriter) Write(b []byte) (int, error) { return w.n, w.err }
++
++func newLoan() *Connection {
++	v := bufPool.Get()
++	cx := &Connection{Conn: &net.TCPConn{}, buf: append(v.([]byte)[:0], "hello"...)}
++	cx.loan = &matchBufferLoan{owner: cx, value: v}
++	return cx
++}
++func TestSELoan(t *testing.T) {
++	for _, name := range []string{"direct", "grown", "shared", "wrapped", "short", "failure", "copy", "extern"} {
++		t.Run(name, func(t *testing.T) {
++			cx := newLoan()
++			defer cx.returnMatchBuffer()
++			var dst bytes.Buffer
++			switch name {
++			case "grown":
++				cx.buf = append(cx.buf, make([]byte, prefetchChunkSize)...)
++			case "wrapped":
++				w := cx.Wrap(cx.Conn)
++				if !cx.loan.shared || w.loan != nil {
++					t.Fatal("aliased loan")
++				}
++			case "shared":
++				_ = cx.MatchingBytes()
++			case "short", "failure":
++				n := 3
++				var e error
++				if name == "failure" {
++					n = 5
++					e = io.ErrClosedPipe
++				}
++				err := cx.WritePrefetchedStream(loanWriter{n, e})
++				if name == "short" && (!errors.Is(err, io.ErrShortWrite) || cx.offset != 3 || string(cx.buf[3:]) != "lo") {
++					t.Fatal("short")
++				}
++				if name == "failure" && !errors.Is(err, io.ErrClosedPipe) {
++					t.Fatal(err)
++				}
++				if cx.loan == nil {
++					t.Fatal("returned on error")
++				}
++				return
++			case "copy":
++				c := *cx
++				if err := c.WritePrefetchedStream(&dst); err != nil || c.loan == nil || cx.loan == nil {
++					t.Fatal("copied owner")
++				}
++				return
++			case "extern":
++				c := &Connection{buf: []byte("external")}
++				if err := c.WritePrefetchedStream(&dst); err != nil || cap(c.buf) != 8 {
++					t.Fatal("unowned")
++				}
++				return
++			}
++			cx.freeze()
++			if len(cx.FrozenTCPPrefix()) != len(cx.buf) {
++				t.Fatal("view")
++			}
++			cx.unfreeze()
++			size := len(cx.buf)
++			if err := cx.WritePrefetchedStream(&dst); err != nil {
++				t.Fatal(err)
++			}
++			if dst.Len() != size || !bytes.HasPrefix(dst.Bytes(), []byte("hello")) || len(cx.buf) != 0 {
++				t.Fatal("bad prefix")
++			}
++			shared := name == "shared" || name == "wrapped"
++			if (cx.loan != nil) != shared || (cx.buf != nil) != shared {
++				t.Fatal("unexpected buffer lifetime")
++			}
++			if err := cx.WritePrefetchedStream(&dst); err != nil || dst.Len() != size {
++				t.Fatal("duplicate prefix")
++			}
++			cx.returnMatchBuffer()
++			if cx.loan != nil {
++				t.Fatal("loan leak")
++			}
++		})
++	}
++}
+diff --git a/caddy-l4/modules/l4tls/matcher.go b/caddy-l4/modules/l4tls/matcher.go
+--- a/caddy-l4/modules/l4tls/matcher.go
++++ b/caddy-l4/modules/l4tls/matcher.go
+@@ -311,3 +311,11 @@
+ 
+ 	return matcherSet, nil
+ }
++
++func (m *MatchTLS) SEExclusiveMatch() bool {
++	if len(m.matchers) != 1 {
++		return false
++	}
++	v, ok := m.matchers[0].(*caddytls.MatchServerName)
++	return ok && v != nil
++}
+diff --git a/caddy-l4/modules/l4proxy/proxy.go b/caddy-l4/modules/l4proxy/proxy.go
+--- a/caddy-l4/modules/l4proxy/proxy.go
++++ b/caddy-l4/modules/l4proxy/proxy.go
+@@ -62,6 +62,7 @@
+ 	FDHandoffSocket string `json:"fd_handoff_socket,omitempty"`
+ 	KernelBidir     bool   `json:"kernel_bidir,omitempty"`
+ 	kernelBidir     *kernelReplyEngine
++	streams         *streamLoop
+ 
+ 	proxyProtocolVersion uint8
+ 
+@@ -172,6 +173,15 @@
+ 		}
+ 		h.kernelBidir = engine
+ 	}
++	if !h.NeedsUnreadTCP() && len(h.Upstreams) == 1 && len(h.Upstreams[0].Dial) == 1 && h.Upstreams[0].TLS == nil && strings.HasPrefix(h.Upstreams[0].Dial[0], "unix/") && !h.logger.Core().Enabled(zap.DebugLevel) {
++		if _, ok := h.LoadBalancing.SelectionPolicy.(*RandomSelection); ok {
++			var e error
++			h.streams, e = newStreamLoop(h.logger)
++			if e != nil {
++				h.logger.Warn("using the regular stream relay", zap.Error(e))
++			}
++		}
++	}
+ 	return nil
+ }
+ 
+@@ -214,6 +224,9 @@
+ 		break
+ 	}
+ 
++	if h.streams != nil && h.delegate(down, upstream, upConns) {
++		return nil
++	}
+ 	defer upstream.closePeers(upConns)
+ 
+ 	// finally, proxy the connection
+@@ -517,6 +530,9 @@
+ 
+ // Cleanup cleans up the resources made by h during provisioning.
+ func (h *Handler) Cleanup() error {
++	if h.streams != nil {
++		h.streams.drain()
++	}
+ 	if h.kernelBidir != nil {
+ 		h.kernelBidir.Close()
+ 	}
+diff --git a/caddy-l4/modules/l4proxy/stream_loop_linux.go b/caddy-l4/modules/l4proxy/stream_loop_linux.go
+new file mode 100644
+--- /dev/null
++++ b/caddy-l4/modules/l4proxy/stream_loop_linux.go
+@@ -0,0 +1,147 @@
++//go:build linux && amd64 && se_ready && se_nonblocking
++
++package l4proxy
++
++import (
++	"io"
++	"net"
++	"sync"
++	"sync/atomic"
++	"syscall"
++	"unsafe"
++
++	"github.com/mholt/caddy-l4/layer4"
++	"go.uber.org/zap"
++	"golang.org/x/sys/unix"
++)
++
++// The last direction to finish releases a flow. There is no second poller,
++// event queue, wake fd or relay goroutine waiting for the two I/O workers.
++type streamLoop struct {
++	mu        sync.Mutex
++	live      int
++	drainOnly bool
++	done      chan struct{}
++	log       *zap.Logger
++}
++
++type streamFlow struct {
++	parent *streamLoop
++	peer   *peer
++	sock   [2]readyStream
++	raw    [2]syscall.RawConn
++	closed atomic.Uint32
++}
++
++func (h *Handler) SEStreamTerminal() {}
++
++func (h *Handler) delegate(cx *layer4.Connection, upstream *Upstream, conns []net.Conn) bool {
++	if !cx.SECanDelegate() || len(conns) != 1 || len(upstream.peers) != 1 || upstream.TLS != nil || h.NeedsUnreadTCP() {
++		return false
++	}
++	down, ok := cx.Conn.(*net.TCPConn)
++	if !ok {
++		return false
++	}
++	up, ok := conns[0].(*net.UnixConn)
++	if !ok || up.RemoteAddr().Network() != "unix" {
++		return false
++	}
++	if !h.streams.admit(cx, down, up, upstream.peers[0]) {
++		return false
++	}
++	cx.SEDelegated()
++	return true
++}
++
++func newStreamLoop(log *zap.Logger) (*streamLoop, error) {
++	return &streamLoop{log: log, done: make(chan struct{})}, nil
++}
++
++func (l *streamLoop) drain() {
++	l.mu.Lock()
++	defer l.mu.Unlock()
++	if l.drainOnly {
++		return
++	}
++	l.drainOnly = true
++	if l.live == 0 {
++		close(l.done)
++	}
++}
++
++type introWriter struct{ raw syscall.RawConn }
++
++func (w introWriter) Write(p []byte) (int, error) {
++	var n int
++	var e error
++	err := w.raw.Control(func(fd uintptr) {
++		for {
++			k, _, errno := syscall.RawSyscall6(unix.SYS_SENDTO, fd, uintptr(unsafe.Pointer(unsafe.SliceData(p))), uintptr(len(p)), unix.MSG_DONTWAIT|unix.MSG_NOSIGNAL, 0, 0)
++			if errno == unix.EINTR {
++				continue
++			}
++			if errno != 0 {
++				e = errno
++				return
++			}
++			n = int(k)
++			if n != len(p) {
++				e = io.ErrShortWrite
++			}
++			return
++		}
++	})
++	if err != nil {
++		return 0, err
++	}
++	return n, e
++}
++
++func (l *streamLoop) admit(cx *layer4.Connection, down *net.TCPConn, up *net.UnixConn, p *peer) bool {
++	d, err := down.SyscallConn()
++	if err != nil {
++		return false
++	}
++	u, err := up.SyscallConn()
++	if err != nil {
++		return false
++	}
++	// A partial prefix is recoverable. The fallback resumes at cx.offset.
++	if e := cx.WritePrefetchedStream(introWriter{u}); e != nil {
++		return false
++	}
++	l.mu.Lock()
++	if l.drainOnly {
++		l.mu.Unlock()
++		return false
++	}
++	l.live++
++	l.mu.Unlock()
++	f := &streamFlow{parent: l, peer: p, sock: [2]readyStream{down, up}, raw: [2]syscall.RawConn{d, u}}
++	go f.transfer(1)
++	go f.transfer(0)
++	return true
++}
++
++func (f *streamFlow) transfer(src int) {
++	dst := 1 - src
++	l := f.parent
++	err := readyCopy(readyDestination(f.sock[dst], f.raw[dst]), f.raw[src], func(uint64) {}, src == 0)
++	if src == 1 && err != nil && f.closed.Load() == 0 {
++		l.log.Error("upstream connection", zap.Error(err))
++	}
++	_ = f.sock[dst].CloseWrite()
++	if f.closed.Add(1) != 2 {
++		return
++	}
++	_ = f.sock[0].Close()
++	_ = f.sock[1].Close()
++	_ = f.peer.countConn(-1)
++	l.mu.Lock()
++	l.live--
++	if l.live == 0 && l.drainOnly {
++		close(l.done)
++	}
++	l.mu.Unlock()
++}
+diff --git a/caddy-l4/modules/l4proxy/mux_loop_linux_test.go b/caddy-l4/modules/l4proxy/mux_loop_linux_test.go
+new file mode 100644
+--- /dev/null
++++ b/caddy-l4/modules/l4proxy/mux_loop_linux_test.go
+@@ -0,0 +1,219 @@
++//go:build linux && amd64 && se_ready && se_nonblocking
++
++package l4proxy
++
++import (
++	"bytes"
++	"io"
++	"net"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/mholt/caddy-l4/layer4"
++	"go.uber.org/zap"
++)
++
++func muxSockets(t *testing.T) (*net.TCPConn, *net.TCPConn, *net.UnixConn, *net.UnixConn) {
++	t.Helper()
++	client, down := fastPair(t)
++	path := filepath.Join(t.TempDir(), "up")
++	addr := &net.UnixAddr{Name: path, Net: "unix"}
++	ln, e := net.ListenUnix("unix", addr)
++	if e != nil {
++		t.Fatal(e)
++	}
++	defer ln.Close()
++	up, e := net.DialUnix("unix", nil, addr)
++	if e != nil {
++		t.Fatal(e)
++	}
++	back, e := ln.AcceptUnix()
++	if e != nil {
++		t.Fatal(e)
++	}
++	back.SetDeadline(time.Now().Add(5 * time.Second))
++	t.Cleanup(func() { up.Close(); back.Close() })
++	return client, down, up, back
++}
++func loopForTest(t *testing.T) *streamLoop {
++	l, e := newStreamLoop(zap.NewNop())
++	if e != nil {
++		t.Fatal(e)
++	}
++	t.Cleanup(l.drain)
++	return l
++}
++func waitLoop(t *testing.T, l *streamLoop, p *peer) {
++	t.Helper()
++	l.drain()
++	l.drain()
++	select {
++	case <-l.done:
++	case <-time.After(4 * time.Second):
++		t.Fatal("drain timeout")
++	}
++	if p.getNumConns() != 0 {
++		t.Fatal("peer count", p.getNumConns())
++	}
++}
++func TestSEMuxFullDuplex(t *testing.T) {
++	c, d, u, b := muxSockets(t)
++	l := loopForTest(t)
++	p := new(peer)
++	p.countConn(1)
++	if e := u.SetWriteBuffer(2048); e != nil {
++		t.Fatal(e)
++	}
++	if e := d.SetWriteBuffer(2048); e != nil {
++		t.Fatal(e)
++	}
++	pre := []byte("early-headers")
++	if !l.admit(layer4.WrapConnection(d, pre, zap.NewNop()), d, u, p) {
++		t.Fatal("not admitted")
++	}
++	l.drain()
++	select {
++	case <-l.done:
++		t.Fatal("stopped with live socket")
++	default:
++	}
++	a1 := bytes.Repeat([]byte{22, 33, 44, 55, 66, 77, 88}, 300003)
++	a2 := bytes.Repeat([]byte{9, 8, 7, 6, 5}, 500009)
++	send := func(dst readyStream, data []byte, ch chan error) {
++		n, e := dst.Write(data)
++		if n != len(data) && e == nil {
++			e = io.ErrShortWrite
++		}
++		if e == nil {
++			e = dst.CloseWrite()
++		}
++		ch <- e
++	}
++	ch := make(chan error, 4)
++	go send(c, a1, ch)
++	go send(b, a2, ch)
++	time.Sleep(20 * time.Millisecond)
++	recv := func(src net.Conn, expected []byte) {
++		data, e := io.ReadAll(src)
++		if !bytes.Equal(data, expected) && e == nil {
++			e = io.ErrUnexpectedEOF
++		}
++		ch <- e
++	}
++	go recv(c, a2)
++	go recv(b, append(bytes.Clone(pre), a1...))
++	for range 4 {
++		if err := <-ch; err != nil {
++			t.Fatal(err)
++		}
++	}
++	waitLoop(t, l, p)
++}
++func TestSEMuxBlockedAndHalfClose(t *testing.T) {
++	l := loopForTest(t)
++	p := new(peer)
++	c, d, u, b := muxSockets(t)
++	p.countConn(1)
++	u.SetWriteBuffer(2048)
++	c.SetWriteBuffer(4096)
++	if !l.admit(layer4.WrapConnection(d, nil, zap.NewNop()), d, u, p) {
++		t.Fatal("first")
++	}
++	large := bytes.Repeat([]byte("01234567"), 512000)
++	end := make(chan error, 1)
++	go func() {
++		_, e := c.Write(large)
++		if e == nil {
++			e = c.CloseWrite()
++		}
++		end <- e
++	}()
++	time.Sleep(15 * time.Millisecond)
++	if _, e := b.Write([]byte("peer-first")); e != nil {
++		t.Fatal(e)
++	}
++	b.CloseWrite()
++	if msg, e := io.ReadAll(c); e != nil || string(msg) != "peer-first" {
++		t.Fatal(e, len(msg))
++	}
++	for j := 0; j < 20; j++ {
++		cc, dd, uu, bb := muxSockets(t)
++		p.countConn(1)
++		if !l.admit(layer4.WrapConnection(dd, []byte("H"), zap.NewNop()), dd, uu, p) {
++			t.Fatal("next")
++		}
++		cc.Write([]byte{byte(j)})
++		cc.CloseWrite()
++		v, e := io.ReadAll(bb)
++		if e != nil || !bytes.Equal(v, []byte{'H', byte(j)}) {
++			t.Fatal("forward", v, e)
++		}
++		bb.Write([]byte{byte(j + 1)})
++		bb.CloseWrite()
++		v, e = io.ReadAll(cc)
++		if e != nil || !bytes.Equal(v, []byte{byte(j + 1)}) {
++			t.Fatal("reverse", v, e)
++		}
++		cc.Close()
++		bb.Close()
++	}
++	select {
++	case e := <-end:
++		t.Fatal("not backpressured", e)
++	default:
++	}
++	v, e := io.ReadAll(b)
++	if e != nil || !bytes.Equal(v, large) {
++		t.Fatal(e, len(v))
++	}
++	if err := <-end; err != nil {
++		t.Fatal(err)
++	}
++	waitLoop(t, l, p)
++}
++func TestSEMuxResumeAfterDrain(t *testing.T) {
++	c, d, u, b := muxSockets(t)
++	l := loopForTest(t)
++	p := new(peer)
++	waitLoop(t, l, p)
++	cx := layer4.WrapConnection(d, []byte("prefix"), zap.NewNop())
++	if l.admit(cx, d, u, p) {
++		t.Fatal("admitted into drained handler")
++	}
++	h := Handler{logger: zap.NewNop()}
++	done := make(chan bool, 1)
++	go func() { done <- h.tryReadyRelay(cx, []net.Conn{u}) }()
++	c.Write([]byte("body"))
++	c.CloseWrite()
++	msg, e := io.ReadAll(b)
++	if e != nil || string(msg) != "prefixbody" {
++		t.Fatal(e, len(msg))
++	}
++	b.CloseWrite()
++	if !<-done {
++		t.Fatal("missing fallback")
++	}
++}
++func TestSEMuxEarlyClose(t *testing.T) {
++	l := loopForTest(t)
++	p := new(peer)
++	for i := 0; i < 64; i++ {
++		c, d, u, b := muxSockets(t)
++		p.countConn(1)
++		if !l.admit(layer4.WrapConnection(d, nil, zap.NewNop()), d, u, p) {
++			t.Fatal(i)
++		}
++		c.SetLinger(0)
++		c.Write([]byte("closing"))
++		b.Write([]byte("upstream"))
++		if i%2 == 0 {
++			b.Close()
++			c.Close()
++		} else {
++			c.Close()
++			b.Close()
++		}
++	}
++	waitLoop(t, l, p)
++}
+diff --git a/caddy-l4/layer4/mux_route_linux_test.go b/caddy-l4/layer4/mux_route_linux_test.go
+new file mode 100644
+--- /dev/null
++++ b/caddy-l4/layer4/mux_route_linux_test.go
+@@ -0,0 +1,84 @@
++//go:build linux && amd64 && se_ready && se_nonblocking
++
++package layer4
++
++import (
++	"go.uber.org/zap"
++	"net"
++	"testing"
++	"time"
++)
++
++type streamTerminalTest struct{ handled bool }
++
++func (*streamTerminalTest) SEStreamTerminal() {}
++func (t *streamTerminalTest) Handle(cx *Connection, _ Handler) error {
++	t.handled = cx.SECanDelegate()
++	if t.handled {
++		cx.SEDelegated()
++	}
++	return nil
++}
++
++type opaqueTest struct{}
++
++func (*opaqueTest) Match(*Connection) (bool, error) { return true, nil }
++func TestSEMuxOwnership(t *testing.T) {
++	for _, name := range []string{"direct", "opaque", "debug", "multiple", "prior", "unowned"} {
++		t.Run(name, func(t *testing.T) {
++			ln, e := net.ListenTCP("tcp", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
++			if e != nil {
++				t.Fatal(e)
++			}
++			defer ln.Close()
++			c, e := net.DialTCP("tcp", nil, ln.Addr().(*net.TCPAddr))
++			if e != nil {
++				t.Fatal(e)
++			}
++			defer c.Close()
++			d, e := ln.AcceptTCP()
++			if e != nil {
++				t.Fatal(e)
++			}
++			defer d.Close()
++			c.SetReadDeadline(time.Now().Add(2 * time.Second))
++			p := new(streamTerminalTest)
++			r := &Route{handlers: Handlers{p}}
++			routes := RouteList{r}
++			log := zap.NewNop()
++			switch name {
++			case "opaque":
++				r.matcherSets = MatcherSets{{&opaqueTest{}}}
++			case "debug":
++				log = zap.NewExample()
++			case "multiple":
++				r.handlers = Handlers{&seRouteProbe{Action: "continue"}, p}
++			case "prior":
++				routes = RouteList{&Route{handlers: Handlers{&seRouteProbe{Action: "continue"}}}, r}
++			}
++			h := routes.Compile(log, time.Second, nopHandler{})
++			srv := Server{logger: log, compiledRoute: h, seExclusive: routes.exclusiveMatches()}
++			if name == "unowned" {
++				if err := h.Handle(WrapConnection(d, nil, log)); err != nil || p.handled {
++					t.Fatal("unowned", err)
++				}
++				return
++			}
++			srv.handle(d)
++			if p.handled != (name == "direct") {
++				t.Fatal("wrong ownership", p.handled)
++			}
++			if p.handled {
++				if _, e := d.Write([]byte("x")); e != nil {
++					t.Fatal(e)
++				}
++				var v [1]byte
++				if _, e := c.Read(v[:]); e != nil || v[0] != 'x' {
++					t.Fatal(e)
++				}
++			} else if _, e := d.Write([]byte("x")); e == nil {
++				t.Fatal("not closed")
++			}
++		})
++	}
++}
+diff --git a/caddy-l4/modules/l4proxy/stream_loop_other.go b/caddy-l4/modules/l4proxy/stream_loop_other.go
+new file mode 100644
+--- /dev/null
++++ b/caddy-l4/modules/l4proxy/stream_loop_other.go
+@@ -0,0 +1,17 @@
++//go:build !linux || !amd64 || !se_ready || !se_nonblocking
++
++package l4proxy
++
++import (
++	"net"
++
++	"github.com/mholt/caddy-l4/layer4"
++	"go.uber.org/zap"
++)
++
++// This experimental relay is restricted to the tested Linux build.
++type streamLoop struct{}
++
++func newStreamLoop(*zap.Logger) (*streamLoop, error)                     { return nil, nil }
++func (*streamLoop) drain()                                               {}
++func (*Handler) delegate(*layer4.Connection, *Upstream, []net.Conn) bool { return false }
+diff --git a/caddy-l4/modules/l4proxy/mux_partial_linux_test.go b/caddy-l4/modules/l4proxy/mux_partial_linux_test.go
+new file mode 100644
+--- /dev/null
++++ b/caddy-l4/modules/l4proxy/mux_partial_linux_test.go
+@@ -0,0 +1,105 @@
++//go:build linux && amd64 && se_ready && se_nonblocking
++
++package l4proxy
++
++import (
++	"bytes"
++	"io"
++	"net"
++	"sync"
++	"testing"
++
++	"github.com/mholt/caddy-l4/layer4"
++	"go.uber.org/zap"
++)
++
++// Use the actual limit on a TLS matcher prefix and a smaller Unix send
++// buffer to force a successful partial send on the production admission path.
++func TestSEMuxPrefixPartial(t *testing.T) {
++	c, d, u, b := muxSockets(t)
++	if err := u.SetWriteBuffer(2048); err != nil {
++		t.Fatal(err)
++	}
++	l := loopForTest(t)
++	p := new(peer)
++	p.countConn(1)
++	pre := make([]byte, layer4.MaxMatchingBytes)
++	for i := range pre {
++		pre[i] = byte((i*71 + i/137) % 239)
++	}
++	cx := layer4.WrapConnection(d, pre, zap.NewNop())
++	if l.admit(cx, d, u, p) {
++		t.Fatal("expected a short write")
++	}
++	remaining := len(cx.MatchingBytes())
++	if remaining <= 0 || remaining >= len(pre) {
++		t.Fatalf("no short write, %d of %d left", remaining, len(pre))
++	}
++	t.Logf("prefix %d written %d pending %d", len(pre), len(pre)-remaining, remaining)
++	if p.getNumConns() != 1 {
++		t.Fatal("lost fallback ownership")
++	}
++	h := Handler{logger: zap.NewNop()}
++	done := make(chan bool, 1)
++	go func() { done <- h.tryReadyRelay(cx, []net.Conn{u}) }()
++	tail := []byte("first-application-payload")
++	if _, err := c.Write(tail); err != nil {
++		t.Fatal(err)
++	}
++	if err := c.CloseWrite(); err != nil {
++		t.Fatal(err)
++	}
++	got, err := io.ReadAll(b)
++	if err != nil || !bytes.Equal(got, append(bytes.Clone(pre), tail...)) {
++		t.Fatal("prefix duplicated or lost", len(got), err)
++	}
++	if _, err = b.Write([]byte("reverse")); err != nil {
++		t.Fatal(err)
++	}
++	if err = b.CloseWrite(); err != nil {
++		t.Fatal(err)
++	}
++	got, err = io.ReadAll(c)
++	if err != nil || string(got) != "reverse" || !<-done {
++		t.Fatal("bad reverse relay", err)
++	}
++	p.countConn(-1)
++	waitLoop(t, l, p)
++}
++
++// A cleanup racing new admissions must neither drop accepted streams
++// nor consume ownership of rejected ones.
++func TestSEMuxConcurrentDrain(t *testing.T) {
++	l := loopForTest(t)
++	p := new(peer)
++	var wg sync.WaitGroup
++	start := make(chan struct{})
++	for j := 0; j < 20; j++ {
++		c, d, u, b := muxSockets(t)
++		wg.Add(1)
++		go func() {
++			defer wg.Done()
++			p.countConn(1)
++			<-start
++			cx := layer4.WrapConnection(d, nil, zap.NewNop())
++			if !l.admit(cx, d, u, p) {
++				p.countConn(-1)
++				return
++			}
++			if _, err := c.Write([]byte{byte(j)}); err != nil {
++				t.Error(err)
++				return
++			}
++			c.CloseWrite()
++			b.CloseWrite()
++			got, err := io.ReadAll(b)
++			if err != nil || !bytes.Equal(got, []byte{byte(j)}) {
++				t.Error("wrong peer", err)
++			}
++		}()
++	}
++	close(start)
++	l.drain()
++	wg.Wait()
++	waitLoop(t, l, p)
++}

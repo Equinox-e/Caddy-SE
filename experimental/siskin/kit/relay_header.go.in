@@ -1,0 +1,26 @@
+// Make only a fresh TCP PROXY v2 header with no TLVs. Return nil for any
+// other address combination so the original encoder handles it unchanged.
+// Both addresses come from the same existing l4proxyprotocol.GetConn call.
+func seTCPHeader(v *[52]byte, src,dst net.Addr) []byte {
+    a,ok:=src.(*net.TCPAddr)
+    if !ok||a==nil||a.Port<0||a.Port>65535{return nil}
+    b,ok:=dst.(*net.TCPAddr)
+    if !ok||b==nil||b.Port<0||b.Port>65535{return nil}
+    if len(proxyproto.SIGV2)!=12{return nil}
+    first,second,tag:=a.IP.To4(),b.IP.To4(),byte(proxyproto.TCPv4)
+    if first==nil && second==nil {
+        first,second,tag=a.IP.To16(),b.IP.To16(),byte(proxyproto.TCPv6)
+    }
+    if first==nil||second==nil{return nil}
+    pos:=16
+    copy(v[:12],proxyproto.SIGV2)
+    v[12],v[13]=byte(proxyproto.PROXY),tag
+    pos+=copy(v[pos:],first)
+    pos+=copy(v[pos:],second)
+    binary.BigEndian.PutUint16(v[pos:pos+2],uint16(a.Port))
+    binary.BigEndian.PutUint16(v[pos+2:pos+4],uint16(b.Port))
+    pos+=4
+    binary.BigEndian.PutUint16(v[14:16],uint16(pos-16))
+    return v[:pos:pos]
+}
+

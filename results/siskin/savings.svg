@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="540" viewBox="0 0 1040 540" role="img" aria-labelledby="title desc">
+<title id="title">Caddy SE with stock Xray, reductions by reference</title><desc id="desc">The dots show each measured pair. CPU and memory savings exceeded 20 percent in all standard pairs. Overall p99 was lower in every pair.</desc>
+<rect width="1040" height="540" rx="20" fill="#101d2c"/>
+<g font-family="system-ui, sans-serif">
+<text x="38" y="43" font-size="15" font-weight="700" fill="#8bd6ef">CADDY SE    /    ca6ea2af     +     XRAY 26.7.28</text>
+<text x="38" y="86" font-size="32" font-weight="720" fill="#ffffff">Savings across paired runs</text>
+<text x="38" y="118" font-size="17" font-weight="500" fill="#afc2d5">384 tunnels   ·   1 vCPU per server group   ·   16 and 128 KiB   ·   standard gRPC framing</text>
+<path d="M264.0 164 V454" stroke="#30455b" stroke-dasharray="3,5"/>
+<text x="256.0" y="157" font-size="13" font-weight="500" fill="#a5bacd">0%</text>
+<path d="M345.5 164 V454" stroke="#30455b" stroke-dasharray="3,5"/>
+<text x="337.5" y="157" font-size="13" font-weight="500" fill="#a5bacd">10%</text>
+<path d="M427.0 164 V454" stroke="#30455b" stroke-dasharray="3,5"/>
+<text x="419.0" y="157" font-size="13" font-weight="500" fill="#a5bacd">20%</text>
+<path d="M508.5 164 V454" stroke="#30455b" stroke-dasharray="3,5"/>
+<text x="500.5" y="157" font-size="13" font-weight="500" fill="#a5bacd">30%</text>
+<path d="M590.0 164 V454" stroke="#30455b" stroke-dasharray="3,5"/>
+<text x="582.0" y="157" font-size="13" font-weight="500" fill="#a5bacd">40%</text>
+<path d="M671.5 164 V454" stroke="#30455b" stroke-dasharray="3,5"/>
+<text x="663.5" y="157" font-size="13" font-weight="500" fill="#a5bacd">50%</text>
+<path d="M753.0 164 V454" stroke="#30455b" stroke-dasharray="3,5"/>
+<text x="745.0" y="157" font-size="13" font-weight="500" fill="#a5bacd">60%</text>
+<text x="823" y="157" font-size="13" font-weight="650" fill="#a5bacd">MIN — MAX</text>
+<text x="37" y="215" font-size="17" font-weight="650" fill="#f4f8fc">CPU time</text>
+<text x="155" y="199" font-size="15" font-weight="650" fill="#58e0cb">nginx</text>
+<path d="M434.6558686818248 194 H465.0598466429774" stroke="#58e0cb" stroke-width="4" opacity="0.74"/>
+<circle cx="465.06" cy="190" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 128 · NS · 24.67%</title></circle>
+<circle cx="438.10" cy="197" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 128 · SN · 21.36%</title></circle>
+<circle cx="462.95" cy="194" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 128 · NS · 24.41%</title></circle>
+<circle cx="458.03" cy="200" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 128 · SN · 23.81%</title></circle>
+<circle cx="443.06" cy="188" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 16 · NS · 21.97%</title></circle>
+<circle cx="434.66" cy="195" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 16 · SN · 20.94%</title></circle>
+<circle cx="464.46" cy="193" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 16 · NS · 24.60%</title></circle>
+<circle cx="440.02" cy="198" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 16 · SN · 21.60%</title></circle>
+<text x="823" y="199" font-size="17" font-weight="650" fill="#58e0cb">20.94 – 24.67%</text>
+<text x="155" y="235" font-size="15" font-weight="650" fill="#f9be71">Caddy + L4</text>
+<path d="M537.0309985302097 230 H606.2332096964456" stroke="#f9be71" stroke-width="4" opacity="0.74"/>
+<circle cx="542.58" cy="226" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 128 · CS · 34.18%</title></circle>
+<circle cx="537.03" cy="233" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 128 · SC · 33.50%</title></circle>
+<circle cx="606.23" cy="230" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 16 · CS · 41.99%</title></circle>
+<circle cx="590.79" cy="236" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 16 · SC · 40.10%</title></circle>
+<text x="823" y="235" font-size="17" font-weight="650" fill="#f9be71">33.50 – 41.99%</text>
+<text x="37" y="315" font-size="17" font-weight="650" fill="#f4f8fc">Peak memory</text>
+<text x="155" y="299" font-size="15" font-weight="650" fill="#58e0cb">nginx</text>
+<path d="M448.4751491777034 294 H485.0343599298553" stroke="#58e0cb" stroke-width="4" opacity="0.74"/>
+<circle cx="483.40" cy="290" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 128 · NS · 26.92%</title></circle>
+<circle cx="485.03" cy="297" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 128 · SN · 27.12%</title></circle>
+<circle cx="474.69" cy="294" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 128 · NS · 25.85%</title></circle>
+<circle cx="481.26" cy="300" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 128 · SN · 26.66%</title></circle>
+<circle cx="448.48" cy="288" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 16 · NS · 22.63%</title></circle>
+<circle cx="452.07" cy="295" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 16 · SN · 23.08%</title></circle>
+<circle cx="449.72" cy="293" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 16 · NS · 22.79%</title></circle>
+<circle cx="464.02" cy="298" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 16 · SN · 24.54%</title></circle>
+<text x="823" y="299" font-size="17" font-weight="650" fill="#58e0cb">22.63 – 27.12%</text>
+<text x="155" y="335" font-size="15" font-weight="650" fill="#f9be71">Caddy + L4</text>
+<path d="M541.1461572855085 330 H599.71675326111" stroke="#f9be71" stroke-width="4" opacity="0.74"/>
+<circle cx="541.15" cy="326" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 128 · CS · 34.01%</title></circle>
+<circle cx="546.07" cy="333" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 128 · SC · 34.61%</title></circle>
+<circle cx="595.76" cy="330" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 16 · CS · 40.71%</title></circle>
+<circle cx="599.72" cy="336" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 16 · SC · 41.19%</title></circle>
+<text x="823" y="335" font-size="17" font-weight="650" fill="#f9be71">34.01 – 41.19%</text>
+<text x="37" y="415" font-size="17" font-weight="650" fill="#f4f8fc">Overall p99</text>
+<text x="155" y="399" font-size="15" font-weight="650" fill="#58e0cb">nginx</text>
+<path d="M281.7961514356954 394 H440.6348789115086" stroke="#58e0cb" stroke-width="4" opacity="0.74"/>
+<circle cx="440.63" cy="390" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 128 · NS · 21.67%</title></circle>
+<circle cx="386.55" cy="397" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 128 · SN · 15.04%</title></circle>
+<circle cx="351.96" cy="394" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 128 · NS · 10.79%</title></circle>
+<circle cx="352.74" cy="400" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 128 · SN · 10.89%</title></circle>
+<circle cx="287.61" cy="388" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 16 · NS · 2.90%</title></circle>
+<circle cx="281.80" cy="395" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Repeat · 16 · SN · 2.18%</title></circle>
+<circle cx="291.88" cy="393" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 16 · NS · 3.42%</title></circle>
+<circle cx="292.50" cy="398" r="4.3" stroke="#101d2c" fill="#58e0cb"><title>Main · 16 · SN · 3.50%</title></circle>
+<text x="823" y="399" font-size="17" font-weight="650" fill="#58e0cb">2.18 – 21.67%</text>
+<text x="155" y="435" font-size="15" font-weight="650" fill="#f9be71">Caddy + L4</text>
+<path d="M313.6374955952052 430 H687.0814104303663" stroke="#f9be71" stroke-width="4" opacity="0.74"/>
+<circle cx="687.08" cy="426" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 128 · CS · 51.91%</title></circle>
+<circle cx="462.41" cy="433" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 128 · SC · 24.35%</title></circle>
+<circle cx="326.04" cy="430" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 16 · CS · 7.61%</title></circle>
+<circle cx="313.64" cy="436" r="4.3" stroke="#101d2c" fill="#f9be71"><title>Main · 16 · SC · 6.09%</title></circle>
+<text x="823" y="435" font-size="17" font-weight="650" fill="#f9be71">6.09 – 51.91%</text>
+<path d="M427 167 V354" stroke="#e6ecf2" stroke-width="1.25" stroke-dasharray="5,4"/>
+<text x="38" y="488" font-size="15" font-weight="500" fill="#bfcede">Dots represent individual pairs. The dashed line marks the 20% CPU and memory target.</text>
+<text x="38" y="515" font-size="15" font-weight="500" fill="#bfcede">Peak memory includes the proxy and server Xray. Larger reductions are better.</text>
+</g></svg>
